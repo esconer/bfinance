@@ -464,7 +464,7 @@ class Mirror:
             }
         while day <= last:
             iso = day.isoformat()
-            if (self._is_trading_day(iso) and iso not in held
+            if (self._is_trading_day(iso) is not False and iso not in held
                     and iso != today.isoformat()):
                 want.append(iso)
             day += dt.timedelta(days=1)
