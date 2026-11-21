@@ -767,7 +767,7 @@ def parse_shareholding(
         records.append(
             {
                 "AsOf": as_of,
-                "Symbol": (str(row.get("symbol")) or "").strip().upper() or None,
+                "Symbol": (_clean_text(row.get("symbol")) or "").upper() or None,
                 "Company": _clean_text(row.get("name")),
                 # Units measured, not inferred: see UNITS["shareholding"].
                 "PromoterPct": _to_float(row.get("pr_and_prgrp")),
@@ -1080,7 +1080,7 @@ def parse_deals(
                 {
                     "Date": row_date,
                     "Kind": kind,
-                    "Symbol": (str(row.get("symbol")) or "").strip().upper() or None,
+                    "Symbol": (_clean_text(row.get("symbol")) or "").upper() or None,
                     "Name": _clean_text(row.get("name")),
                     "Side": _clean_text(row.get("buySell")),
                     # The differentiator. See the module docstring: all 318 rows are distinct
@@ -1635,14 +1635,19 @@ class OwnershipClient:
         last_error: Optional[Exception] = None
         blocked_retry_used = False
 
-        for attempt in range(self.max_retries):
+        # One extra slot beyond ``max_retries`` so the single 403/503 cookie-prime retry always
+        # has somewhere to go, even when ``max_retries == 1``. Non-403 paths stop at the last
+        # real attempt (``max_retries - 1``) and fall through to the typed terminal error, so the
+        # extra slot is reserved for the block retry and not an extra normal retry.
+        for attempt in range(self.max_retries + 1):
             await self._throttle_pacing()
             try:
                 response = await client.get(url, headers=self._headers())
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
-                if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                if attempt >= self.max_retries - 1:
+                    break
+                await asyncio.sleep(0.5 * (2**attempt))
                 continue
 
             if response.status_code in (403, 503) and not blocked_retry_used:
@@ -1666,8 +1671,9 @@ class OwnershipClient:
                 last_error = UpstreamServiceError(
                     f"NSE ownership feed returned HTTP {response.status_code} for {url}"
                 )
-                if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                if attempt >= self.max_retries - 1:
+                    break
+                await asyncio.sleep(0.5 * (2**attempt))
                 continue
 
             if response.status_code != 200:
@@ -1894,13 +1900,13 @@ def shareholding_patterns(
     return _default_client().shareholding_patterns(symbol, index, force_refresh)
 
 
-def shareholding_patterns_async(
+async def shareholding_patterns_async(
     symbol: Optional[str] = None,
     index: str = "equities",
     force_refresh: bool = False,
 ) -> pd.DataFrame:
     """Async variant of :func:`shareholding_patterns`."""
-    return _default_client().shareholding_patterns_async(symbol, index, force_refresh)
+    return await _default_client().shareholding_patterns_async(symbol, index, force_refresh)
 
 
 def deals(
@@ -1916,13 +1922,13 @@ def deals(
     return _default_client().deals(kinds, expected_date, force_refresh)
 
 
-def deals_async(
+async def deals_async(
     kinds: Optional[Sequence[str]] = None,
     expected_date: Optional[Union[str, pd.Timestamp]] = None,
     force_refresh: bool = False,
 ) -> pd.DataFrame:
     """Async variant of :func:`deals`."""
-    return _default_client().deals_async(kinds, expected_date, force_refresh)
+    return await _default_client().deals_async(kinds, expected_date, force_refresh)
 
 
 def probe_pledge(
@@ -1940,7 +1946,7 @@ def probe_pledge(
     return _default_client().probe_pledge(symbol, from_date, to_date, index, force_refresh)
 
 
-def probe_pledge_async(
+async def probe_pledge_async(
     symbol: Optional[str] = None,
     from_date: Optional[Union[str, pd.Timestamp]] = None,
     to_date: Optional[Union[str, pd.Timestamp]] = None,
@@ -1948,6 +1954,6 @@ def probe_pledge_async(
     force_refresh: bool = False,
 ) -> PledgeProbe:
     """Async variant of :func:`probe_pledge`."""
-    return _default_client().probe_pledge_async(
+    return await _default_client().probe_pledge_async(
         symbol, from_date, to_date, index, force_refresh
     )
