@@ -510,7 +510,7 @@ def download(
         proxy=proxy,
         raise_errors=raise_errors,
         source=price_names[0] if len(price_names) == 1 else None,
-        sources=list(price_names) if price_names else None,
+        sources=list(price_names) if len(price_names) > 1 else None,
         timeout=timeout,
         progress=progress,
     )
