@@ -50,6 +50,8 @@ class Tickers:
             multi_level_index = cache_ttl_hours
             cache_ttl_hours = 24.0
         self.multi_level_index = multi_level_index
+        self._timeout = timeout
+        self._proxy = proxy
         if isinstance(tickers, str):
             self.symbols = [t.strip() for t in tickers.replace(",", " ").split() if t.strip()]
         else:
@@ -126,6 +128,8 @@ class Tickers:
         the default. See :meth:`bfinance.market.ohlcv.OHLCVEngine.fetch_history` for the contract.
         """
         kwargs.setdefault("multi_level_index", self.multi_level_index)
+        kwargs.setdefault("timeout", int(self._timeout))
+        kwargs.setdefault("proxy", self._proxy)
         return download(
             tickers=self.symbols,
             period=period,
@@ -164,6 +168,8 @@ class Tickers:
         is the one place this differs from :func:`bfinance.download`'s own ``actions=False``.
         """
         kwargs.setdefault("multi_level_index", self.multi_level_index)
+        kwargs.setdefault("timeout", int(self._timeout))
+        kwargs.setdefault("proxy", self._proxy)
         return download(
             tickers=self.symbols,
             period=period,
