@@ -754,9 +754,10 @@ def _tidy_from_frame(
             if side not in total_columns or published_row.empty:
                 continue
             raw_column, _ = total_columns[side]
-            reported = int(
-                pd.to_numeric(published_row.iloc[0][raw_column], errors="coerce")
-            )
+            reported_num = pd.to_numeric(published_row.iloc[0][raw_column], errors="coerce")
+            if pd.isna(reported_num):
+                continue
+            reported = int(reported_num)
             legs = detail_tidy[detail_tidy["Side"] == side]["Value"].sum()
             totals[side] = reported
             # NOT corrected, only disclosed (trap 3). The publisher's number wins.
@@ -1596,6 +1597,7 @@ def parse_amfi_monthly_index(
     """
     if isinstance(payload, (bytes, bytearray)):
         payload = payload.decode("utf-8-sig", errors="replace")
+    parsed: Any = payload
     if isinstance(payload, str):
         try:
             parsed = json.loads(payload)
@@ -1609,6 +1611,8 @@ def parse_amfi_monthly_index(
                 if key in parsed:
                     parsed = parsed[key]
                     break
+    elif isinstance(payload, Sequence):
+        parsed = list(payload)
     if not isinstance(parsed, list):
         raise ParsingError(
             f"AMFI monthly index is a {type(parsed).__name__}, expected a list of "
@@ -1962,7 +1966,12 @@ class MutualFundClient:
         Returns a frame from :func:`parse_amfi_monthly_index` carrying ``bfinance_cache``
         and, for a freshly fetched payload, ``bfinance_fetched_utc``.
         """
-        target = url or f"{AMFI_BASE_URL}/../amfi-data (monthlyData RSC payload)"
+        if not url:
+            raise ValueError(
+                "url is required: AMFI's monthly index is served inside a Next.js RSC route, "
+                "not a static JSON endpoint under portal.amfiindia.com/spages."
+            )
+        target = url
         content, freshness = self._fetch_cached(target, "amfi_monthly_index")
         frame = parse_amfi_monthly_index(content, source_url=target)
         frame.attrs.update(freshness)
