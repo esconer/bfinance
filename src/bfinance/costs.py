@@ -625,9 +625,12 @@ class SttRegime:
 SEBI_TURNOVER_PCT = 0.0001  # 0.0001% -> 10 rupees per crore
 #: Statutory annual ceiling on the SEBI turnover fee, in rupees.
 SEBI_TURNOVER_CAP_RS = 100_000_000.0  # Rs. 10 crore per year
-#: Stamp duty on a scrip transfer in delivery. Buy side only. 0.015% from 2020-07-20.
+#: Stamp duty on a scrip transfer in delivery. Buy side only. 0.015% from 2020-07-01.
 STAMP_DUTY_PCT = 0.015
-STAMP_DUTY_EFFECTIVE_FROM = date(2020, 7, 20)
+#: Non-delivery (intraday equity purchase) stamp duty under the Indian Stamp Act (0.003%).
+#: The levy reaches both delivery and intraday purchases, but at one-third the delivery rate.
+STAMP_DUTY_INTRADAY_PCT = 0.003
+STAMP_DUTY_EFFECTIVE_FROM = date(2020, 7, 1)
 STAMP_DUTY_PREVIOUS_PCT = 0.018
 #: GST on brokerage + exchange charge + IPFT + SEBI fee. **Not** on STT, **not** on stamp duty.
 GST_PCT = 18.0
@@ -1009,19 +1012,25 @@ class CostSchedule:
 
     # ---------------------------------------------------------------- lookup
 
-    @property
-    def version(self) -> str:
-        """A stable identifier for the exact regime pair in force, recorded on every quote.
+    def version_for(self, day: date) -> str:
+        """A stable identifier for the exact regime pair in force on ``day``.
 
         Contains both effective dates, so a quote is traceable to the two boundaries that
         produced it and two quotes on either side of 2026-04-01 are visibly different documents.
+        A quote records the version for its own trade date, never the schedule's floor: pinning
+        the identifier to the floor would silently give both sides of a boundary the same version.
         """
-        stt = self.stt_regime_for(self.floor)
-        exch = self.exchange_regime_for(self.floor)
+        stt = self.stt_regime_for(day)
+        exch = self.exchange_regime_for(day)
         return (
             f"{PROVENANCE}/stt={stt.source.split(',')[0]}@{stt.effective_from.isoformat()}"
             f"/exch={exch.source.split(',')[0]}@{exch.effective_from.isoformat()}"
         )
+
+    @property
+    def version(self) -> str:
+        """The version at the schedule's floor, kept as a stable schedule-level identifier."""
+        return self.version_for(self.floor)
 
     def covers(self, day: date) -> bool:
         return self.floor <= day and (self.ceiling is None or day <= self.ceiling)
@@ -1463,8 +1472,9 @@ def _leg(
     exch_from, exch_to = _bounds(exch_regime)
     # Stamp duty is a state levy with no NSE or SEBI circular, so its own window is reported
     # separately from the exchange regimes rather than borrowing the STT regime's dates. It is
-    # currently 0.015% from 2020-07-20 and 0.018% before, and the schedule states the window it
-    # applied the current rate over rather than implying a single timeless rate.
+    # currently 0.015% on delivery purchases / 0.003% on intraday purchases from 2020-07-01 and
+    # 0.018% before, and the schedule states the window it applied the current rate over rather
+    # than implying a single timeless rate.
     stamp_from = STAMP_DUTY_EFFECTIVE_FROM.isoformat()
     stamp_to = "open" if day >= STAMP_DUTY_EFFECTIVE_FROM else STAMP_DUTY_EFFECTIVE_FROM.isoformat()
     items: List[LineItem] = [
@@ -1623,17 +1633,29 @@ def quote(
 
     stt_regime = active.stt_regime_for(day)
     exch_regime = active.exchange_regime_for(day)
+    # Stamp duty is a state levy on the transfer of a scrip. It reaches both delivery and
+    # intraday purchases, but the Indian Stamp Act charges 0.003% on a non-delivery purchase and
+    # 0.015% on a delivery one. A caller-overridable schedule.stamp_duty_pct remains the delivery
+    # rate; only the intraday leg substitutes the statutory non-delivery rate.
+    buy_stamp_pct = (
+        STAMP_DUTY_INTRADAY_PCT if resolved_buy.key == INTRADAY_BUY
+        else active.stamp_duty_pct
+    )
+    sell_stamp_pct = (
+        STAMP_DUTY_INTRADAY_PCT if resolved_sell.key == INTRADAY_BUY
+        else active.stamp_duty_pct
+    )
     buy_leg = _leg(
         active, day, "buy", resolved_buy, buy_amount, bases["buy"], brokerage_pct,
-        active.stamp_duty_pct, resolved_buy.stamp_duty_applies,
+        buy_stamp_pct, resolved_buy.stamp_duty_applies,
     )
     sell_leg = _leg(
         active, day, "sell", resolved_sell, sell_amount, bases["sell"], brokerage_pct,
-        active.stamp_duty_pct, resolved_sell.stamp_duty_applies,
+        sell_stamp_pct, resolved_sell.stamp_duty_applies,
     )
     return CostQuote(
         trade_date=day,
-        schedule_version=active.version,
+        schedule_version=active.version_for(day),
         buy=buy_leg,
         sell=sell_leg,
         why=(
@@ -1666,11 +1688,11 @@ def _coerce_date(value: Union[str, date, datetime]) -> date:
 
 # ------------------------------------------------------------------ bundled fixture text
 #
-# The two trimmed circular excerpts ship with the tests, not with the package, so the package
-# stays import-safe and the fixtures stay auditable. ``BFINANCE_COSTS_STT_TEXT`` /
-# ``BFINANCE_COSTS_EXCHANGE_TEXT`` let a caller inject text; otherwise the paths below are read
-# once and cached. Reading two small local files is not a network request, which is what keeps
-# the offline suite hermetic.
+# The two trimmed circular excerpts ship inside the package at ``bfinance/_data/costs/`` so
+# ``quote()`` works from an installed wheel, with a copy under ``tests/`` kept auditable. A
+# caller can inject text through ``BFINANCE_COSTS_STT_TEXT`` /
+# ``BFINANCE_COSTS_EXCHANGE_TEXT``; otherwise the fixtures are read once and cached. Reading two
+# small local files is not a network request, which is what keeps the offline suite hermetic.
 
 _DEFAULT_STT_PATH = "tests/fixtures/nse/costs/NSE_FATAX_73524_stt_rates.txt"
 _DEFAULT_EXCHANGE_PATH = "tests/fixtures/nse/costs/NSE_FA_73061_exchange_charges.txt"
@@ -1684,10 +1706,20 @@ def _fixture_text(relative: str) -> str:
     layout. Returns ``""`` when not found, which makes the schedule builder raise a parse error
     naming the missing file instead of quietly pricing with empty rates.
     """
+    from importlib import resources
     import pathlib
 
     here = pathlib.Path(__file__).resolve()
     name = relative.split("/")[-1]
+    # An installed wheel has no tests/ tree to walk up to, so read the copy shipped inside the
+    # package first. The walk below stays as a fallback for editable/source checkouts and for
+    # callers who mutate the test fixtures in place.
+    try:
+        packaged = resources.files("bfinance._data.costs").joinpath(name)
+        if packaged.is_file():
+            return packaged.read_text(encoding="utf-8")
+    except (ModuleNotFoundError, FileNotFoundError, OSError):
+        pass
     for parent in here.parents:
         candidate = parent / relative
         if candidate.is_file():
@@ -1968,8 +2000,8 @@ __all__ = [
     "DELIVERY_BUY", "DELIVERY_SELL", "INTRADAY_BUY", "INTRADAY_SELL", "EOF_UNIT_SELL",
     "OPTION_SALE", "OPTION_EXERCISED", "FUTURES_SALE", "SHAPE_KEYS", "SHAPES",
     "CASH_MARKET", "EQUITY_FUTURES", "EQUITY_OPTIONS", "BASE_TRADED_VALUE", "BASE_PREMIUM",
-    "SEBI_TURNOVER_PCT", "SEBI_TURNOVER_CAP_RS", "STAMP_DUTY_PCT", "STAMP_DUTY_EFFECTIVE_FROM",
-    "STAMP_DUTY_PREVIOUS_PCT", "GST_PCT",
+    "SEBI_TURNOVER_PCT", "SEBI_TURNOVER_CAP_RS", "STAMP_DUTY_PCT", "STAMP_DUTY_INTRADAY_PCT",
+    "STAMP_DUTY_EFFECTIVE_FROM", "STAMP_DUTY_PREVIOUS_PCT", "GST_PCT",
     "CostScheduleError", "CostScheduleCoverageError", "CostScheduleParseError",
     "Circular", "SegmentCharge", "SttRate", "SttRegime", "ExchangeChargeRegime",
     "SttCircularData", "ExchangeChargeCircularData", "TransactionShape", "CostSchedule",

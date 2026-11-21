@@ -444,11 +444,11 @@ class TestDateBoundaries:
             costs.DELIVERY_BUY, costs.DELIVERY_SELL, trade_date="2026-04-01",
             buy_amount=CRORE, schedule=sch,
         )
-        assert before.schedule_version == sch.version
-        assert after.schedule_version == sch.version, (
-            "the version names the floor's regime pair, so a boundary inside the window shows "
-            "the same version string; the per-component effective_from on each line item is "
-            "what distinguishes them"
+        assert before.schedule_version == sch.version_for(date(2026, 3, 31))
+        assert after.schedule_version == sch.version_for(date(2026, 4, 1))
+        assert before.schedule_version != after.schedule_version, (
+            "the version names the regime pair in force on the trade date, so a boundary "
+            "inside the window must produce visibly different documents on either side"
         )
         # The distinction is carried per line item, which is where a consumer reads it.
         before_item = before.buy.items[0]
@@ -936,15 +936,16 @@ class TestTranscribedRates:
             buy_amount=CRORE, schedule=schedule(),
         )
         assert intraday.round_trip_bps < delivery.round_trip_bps
-        # Two effects, and the total is their sum: the purchase leg pays 0.1% for delivery and
-        # nothing at all intraday (10 bps), and the sale leg drops 0.1% -> 0.025% (7.5 bps).
-        # Counting only the sale leg would give 7.5; the purchase leg is the larger half.
-        assert round(delivery.round_trip_bps - intraday.round_trip_bps, 2) == 17.50
+        # Three effects, and the total is their sum: the purchase leg pays 0.1% for delivery and
+        # nothing at all intraday (10 bps), the sale leg drops 0.1% -> 0.025% (7.5 bps), and the
+        # buy-side stamp duty drops 0.015% -> 0.003% (1.2 bps). 10 + 7.5 + 1.2 = 18.7.
+        assert round(delivery.round_trip_bps - intraday.round_trip_bps, 2) == 18.70
         assert delivery.buy.component_rupees(costs.STT) == 10_000.0
         assert intraday.buy.component_rupees(costs.STT) == 0.0
         assert intraday.sell.component_rupees(costs.STT) == 2_500.0
-        # Stamp duty still applies to an intraday purchase: it is levied on the transfer.
-        assert intraday.buy.component_rupees(costs.STAMP_DUTY) == 1_500.0
+        # The levy still reaches an intraday purchase, but at the Indian Stamp Act's 0.003%
+        # non-delivery rate: 300 at one crore, not the 1500 a delivery purchase pays.
+        assert intraday.buy.component_rupees(costs.STAMP_DUTY) == 300.0
 
     def test_the_equity_oriented_fund_unit_rate_is_0_001_percent_and_is_a_distinct_row(self):
         """Row 2A is 0.001%, two orders of magnitude below delivery. Easy to lose in a refactor."""
