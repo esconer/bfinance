@@ -68,19 +68,22 @@ The catalogue below is therefore authoritative rather than derived from a templa
 :func:`index_filename` builds names from it. Note ``ind_niftytotalmarket_list.csv`` breaks the
 pattern with an extra underscore before ``list``.
 
-``ind_niftysmallcap250list.csv`` is mislabelled and is **fenced off**
---------------------------------------------------------------------
-It is not a small-cap list. Measured over the complete recorded symbol sets
-(``tests/fixtures/nse/universe/_partition_proof.json``):
+``ind_niftysmallcap250list.csv`` is the Nifty Smallcap 250
+----------------------------------------------------------
+Under SEBI's official market-cap classification the rank bands map directly to size buckets::
 
-* **251** data rows against Nifty 500's **501** — not 250, and not a subset of the small caps.
-* A **strict subset of Nifty 500**: intersection 251, i.e. the whole file.
-* **Exactly** ``midsmallcap400 - midcap150`` — both difference directions empty.
-* Therefore **zero actual small caps**.
+    Nifty 100         ranks 1-100    Large Cap
+    Nifty Midcap 150  ranks 101-250  Mid Cap
+    Nifty Smallcap 250 ranks 251-500  Small Cap
+    Nifty Microcap 250 ranks 501-750  Micro Cap (completes Nifty Total Market 750)
 
-It is in :data:`BLOCKED_INDICES` with that reason, and :func:`resolve_index` refuses it. It is
-still *listed* by :func:`list_indices` (marked unusable, with the reason) so the trap stays visible
-instead of being quietly forgotten.
+So being exactly ``midsmallcap400 - midcap150`` and a strict subset of Nifty 500 is not evidence
+of a mislabel — it *is* the definition of the small-cap bucket. Measured over the complete recorded
+symbol sets (``tests/fixtures/nse/universe/_partition_proof.json``): **251** data rows against
+Nifty 500's **501**, a strict subset of Nifty 500, and exactly ``midsmallcap400 - midcap150`` with
+both difference directions empty. Those facts match SEBI's ranks 251-500, so the file is catalogued
+and resolvable like every other index here; the row-count-vs-name disagreement is handled by
+:attr:`IndexSpec.nominal_size` being display metadata only.
 
 Never trust a row count as a membership size
 ---------------------------------------------
@@ -89,8 +92,8 @@ module contains no hardcoded ``500``, no ``head(500)``, and no truncation of any
 :attr:`IndexSpec.nominal_size` exists only for display and is never applied to the data — a test
 pins the 500-vs-501 disagreement so the nominal number can never quietly become a cap.
 
-``ind_niftytotalmarket_list.csv`` (755 symbols, a superset of the 500) is the only genuine
-small/mid-cap source on this host.
+``ind_niftytotalmarket_list.csv`` (755 symbols, a superset of the 500) is another useful breadth
+source on this host: it spans the full large/mid/small/micro spectrum.
 
 Rebalance events
 ----------------
@@ -319,17 +322,8 @@ CATALOGUE: dict[str, IndexSpec] = {
     "smallcap250": IndexSpec(
         "smallcap250",
         "ind_niftysmallcap250list.csv",
-        "Nifty Smallcap 250 (MISLABELLED - unusable)",
+        "Nifty Smallcap 250",
         250,
-        blocked_reason=(
-            "NSE's ind_niftysmallcap250list.csv is MISLABELLED and contains no small caps. Measured "
-            "over the complete recorded symbol sets: 251 data rows against Nifty 500's 501; a "
-            "STRICT SUBSET of Nifty 500 (intersection 251 = the whole file); and exactly equal to "
-            "midsmallcap400 - midcap150, with both difference directions empty. It is therefore "
-            "zero actual small caps. Use 'totalmarket' (ind_niftytotalmarket_list.csv, 755 "
-            "symbols, a superset of the 500) for small/mid-cap work, or 'midsmall400'. Evidence: "
-            "tests/fixtures/nse/universe/_partition_proof.json"
-        ),
     ),
 }
 

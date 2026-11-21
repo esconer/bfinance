@@ -266,47 +266,57 @@ class TestFilenamePattern:
         assert U.FILENAME_PATTERN in str(info.value)
 
 
-# =========================================================== the smallcap250 trap
+# =========================================================== the smallcap250 index
 
 
-class TestSmallcap250IsFencedOff:
-    """``ind_niftysmallcap250list.csv`` is mislabelled. A future contributor must not re-add it."""
+class TestSmallcap250IsUsable:
+    """``ind_niftysmallcap250list.csv`` IS the Nifty Smallcap 250 under SEBI's classification.
 
-    def test_the_module_refuses_to_present_it_as_a_universe(self):
-        with pytest.raises(U.UnsupportedIndexError) as info:
-            U.resolve_index("smallcap250")
-        message = str(info.value)
-        assert "MISLABELLED" in message
-        assert "smallcap" in message.lower()
-        assert "totalmarket" in message, "the refusal must point at the real small/mid-cap source"
+    Nifty 100 = ranks 1-100 (Large), Nifty Midcap 150 = ranks 101-250 (Mid), Nifty Smallcap 250 =
+    ranks 251-500 (Small). So ``midsmallcap400 - midcap150`` being a strict subset of Nifty 500 is
+    the *definition* of the small-cap bucket, not evidence of a mislabel. The set-arithmetic
+    assertions below are intentionally preserved; only the false "unusable" verdict is flipped.
+    """
 
-    def test_the_filename_is_refused_too(self):
-        """Fencing the name is not enough: the file must be refused however it is reached."""
-        with pytest.raises(U.UnsupportedIndexError, match="MISLABELLED"):
-            U.index_for_filename("ind_niftysmallcap250list.csv")
+    def test_the_module_resolves_it_as_a_usable_universe(self):
+        spec = U.resolve_index("smallcap250")
+        assert spec.key == "smallcap250"
+        assert spec.filename == "ind_niftysmallcap250list.csv"
+        assert spec.label == "Nifty Smallcap 250"
+        assert spec.usable is True
+        assert spec.blocked_reason is None
+        assert U.index_filename("smallcap250") == "ind_niftysmallcap250list.csv"
 
-    def test_it_is_blocked_in_the_catalogue_with_a_reason(self):
-        assert "smallcap250" in U.BLOCKED_INDICES
-        assert "MISLABELLED" in U.BLOCKED_INDICES["smallcap250"]
+    def test_every_spelling_resolves_too(self):
+        for name in (
+            "smallcap250list", "niftysmallcap250list", "small-cap-250", "small_cap_250",
+        ):
+            assert U.resolve_index(name).key == "smallcap250", name
+        assert U.index_for_filename("ind_niftysmallcap250list.csv").key == "smallcap250"
+
+    def test_it_is_not_blocked_in_the_catalogue(self):
+        assert "smallcap250" not in U.BLOCKED_INDICES
         catalogue = U.list_indices().set_index("key")
-        assert bool(catalogue.loc["smallcap250", "usable"]) is False
-        assert catalogue.loc["smallcap250", "blocked_reason"]
-        # Still *visible*, so the trap is documented rather than quietly forgotten.
+        assert bool(catalogue.loc["smallcap250", "usable"]) is True
+        assert catalogue.loc["smallcap250", "blocked_reason"] is None
+        assert catalogue.loc["smallcap250", "label"] == "Nifty Smallcap 250"
+        # Still *listed*, just like every other catalogued index.
         assert "smallcap250" in set(catalogue.index)
 
-    def test_it_cannot_be_recorded_into_the_archive(self, archive):
+    def test_it_can_be_recorded_into_the_archive(self, archive):
         frame = U.parse_constituents(
             _text("ind_niftysmallcap250list.csv"), index="smallcap250", url="fixture"
         )
         assert len(frame) == 12
-        with pytest.raises(U.UnsupportedIndexError, match="MISLABELLED"):
-            archive.record("smallcap250", frame)
+        result = archive.record("smallcap250", frame)
+        assert result.rows == 12
+        assert archive.coverage("smallcap250").snapshot_count == 1
 
-    def test_the_refusal_reason_is_backed_by_the_recorded_set_arithmetic(self):
-        """Re-derive the mislabelling claim from the untrimmed symbol sets, offline.
+    def test_the_sebi_relationship_holds_from_the_recorded_set_arithmetic(self):
+        """Re-derive the SEBI rank-band identity from the untrimmed symbol sets, offline.
 
-        ``_partition_proof.json`` is the recorded verdict; this recomputes it, so the fence cannot
-        rest on a JSON file that merely asserts the conclusion.
+        ``_partition_proof.json`` is the recorded verdict; this recomputes it, so the identity
+        cannot rest on a JSON file that merely asserts the conclusion.
         """
         sets = _symbol_sets()
         proof = _proof()
@@ -317,15 +327,13 @@ class TestSmallcap250IsFencedOff:
 
         assert len(smallcap) == 251
         assert len(nifty500) == 501
-        # A strict subset of Nifty 500: the whole file is inside it.
+        # Ranks 251-500: a strict subset of Nifty 500 (ranks 1-500), whole file inside it.
         assert smallcap < nifty500
         assert smallcap & nifty500 == smallcap
-        # Exactly midsmallcap400 - midcap150, both difference directions empty.
+        # Exactly MidSmallCap 400 (101-500) minus Midcap 150 (101-250); directions empty.
         assert smallcap == mid400 - mid150
         assert smallcap - (mid400 - mid150) == set()
         assert (mid400 - mid150) - smallcap == set()
-        # And therefore it contributes nothing to Nifty 500 beyond the other two files.
-        assert nifty500 & smallcap == smallcap
 
         # The recorded verdict agrees with the recomputation.
         assert proof["row_counts"]["ind_niftysmallcap250list.csv"] == 251
@@ -334,20 +342,19 @@ class TestSmallcap250IsFencedOff:
         assert proof["findings"]["niftysmallcap250_equals_midsmallcap400_minus_midcap150"] is True
         assert proof["findings"]["niftysmallcap250_intersection_with_nifty500"] == 251
 
-    def test_its_rows_are_mid_and_large_caps_never_actual_small_caps(self):
-        """It is a *mid*+*large* sliver, so no row in it can be called a small cap."""
+    def test_the_large_cap_residual_is_excluded_as_sebi_requires(self):
+        """Nifty 500 adds the 100 large caps over MidSmallCap 400; smallcap250 excludes them."""
         sets = _symbol_sets()
         smallcap = sets["ind_niftysmallcap250list.csv"]
-        # The 100 rows that Nifty 500 adds over MidSmallCap 400 are the large caps.
         residual = sets["ind_nifty500list.csv"] - sets["ind_niftymidsmallcap400list.csv"]
         assert len(residual) == 100
         assert "RELIANCE" in residual and "TCS" in residual and "HDFCBANK" in residual
-        # The mislabelled file is disjoint from them; it is midcaps, not smallcaps.
+        # The small-cap bucket (ranks 251-500) is disjoint from the large caps (ranks 1-100).
         assert smallcap & residual == set()
-        # And the file is exactly the midcap half of MidSmallCap 400, which is the real point.
+        # And it is exactly the rank 251-500 half of MidSmallCap 400.
         assert smallcap == sets["ind_niftymidsmallcap400list.csv"] - sets["ind_niftymidcap150list.csv"]
 
-    def test_totalmarket_is_the_advertised_small_mid_cap_source(self):
+    def test_totalmarket_remains_an_additional_breadth_source(self):
         proof = _proof()
         assert proof["row_counts"]["ind_niftytotalmarket_list.csv"] == 755
         # A superset of the 500, per the recorded measurement.
