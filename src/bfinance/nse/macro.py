@@ -1311,7 +1311,12 @@ class MacroClient:
         """
         frame = await self._read_single(day, raise_errors=False)
         if frame.empty:
-            empty = empty_index_frame(frame.attrs)
+            empty = pd.DataFrame(
+                {col: pd.array([], dtype="Float64") for col in VALUATION_FIELDS},
+                index=pd.Index([], dtype="object", name="IndexName"),
+            )
+            empty.attrs.update(frame.attrs)
+            empty.attrs["bfinance_macro_columns"] = list(VALUATION_FIELDS)
             return empty
         out = frame[list(VALUATION_FIELDS)]
         out.index = pd.Index(out.index.get_level_values("IndexName"), name="IndexName")
