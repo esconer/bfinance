@@ -56,6 +56,8 @@ from .tickers import Tickers
 from .screens import Screen, screens
 from .search import Search
 from .download import download
+from .config import configure, get_config, reset_config
+from .lake import lake_health, sync_lake as sync
 from .screener.client import ScreenerClient
 from .market.fast_info import FastInfo
 from .market.ratios import ScreenerRatioSearch, CustomRatiosCalculator
@@ -78,10 +80,11 @@ from .nse import marketlens
 
 ratios = ScreenerRatioSearch()
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __author__ = "bfinance contributors"
 
 __all__ = [
+    "configure", "get_config", "reset_config", "sync", "lake_health",
     "Ticker",
     "Tickers",
     "Screen",

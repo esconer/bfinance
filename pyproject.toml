@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bfinance"
-version = "0.2.0"
+version = "0.3.0"
 description = "High-performance Python SDK for Indian equities (NSE & BSE) — a measured subset of yfinance's 1.7.0 Ticker API, supercharged with 10-year financials, concalls, and live market microstructure."
 readme = "README.md"
 license = { text = "MIT" }
@@ -39,6 +39,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+lake = [
+    "pyarrow>=16.0.0",
+    "duckdb>=1.0.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
