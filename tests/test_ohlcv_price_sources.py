@@ -27,10 +27,11 @@ What is under test
    call list at all. HDFCBANK's close on that vendor's feed is exactly 0.5x the bhavcopy's on all
    62 sessions of 2024-12-16..2025-03-13, so an as-traded request served from it would carry a
    move that never happened.
-4. **The column rule, on the default call.** ``marketlens-close`` is first among the as-traded rows
-   and publishes Close and Volume only, so an ordinary OHLCV ``history()`` must pass it over
-   without a request and land on the bhavcopy. The two as-traded rows are therefore a failover pair
-   only for a request narrowed to what both publish, which is why the failover tests take
+4. **The column rule, on the default call.** ``marketlens-close`` publishes Close and Volume only,
+   so an ordinary OHLCV ``history()`` passes it over without a request. On v3 the first choice is
+   ``lake-primary`` -- full OHLCV, registered at priority 0 -- and the marketlens skip is still
+   recorded on every call. The as-traded rows that can serve a narrow request are lake-primary,
+   marketlens-close and nse-bhavcopy, which is why the failover tests take
    ``requires=("Close", "Volume")``.
 5. **The four attrs keys**, on the populated frame and the empty one.
 
@@ -76,6 +77,14 @@ from conftest import StubCorporateActionsClient
 # `from bfinance import download` yields the FUNCTION, not the module, because __init__ re-exports
 # it. importlib is the reliable way to reach the module (the same note as test_silent_fallbacks).
 download_mod = importlib.import_module("bfinance.download")
+
+#: v3's first price row: the lake, registered at priority 0 ahead of every live vendor. Named once
+#: so the failover tests script and assert the same first choice the shipped registry declares.
+LAKE = "lake-primary"
+
+#: The second split-adjusted row registered in v3. Like ``trendlyne-ohlc``, it is never asked for
+#: an as-traded request; both skips are asserted where the basis rule is under test.
+UPSTOX = "upstox-ohlc"
 
 #: The vendor whose adjusted series the as-traded rule must never reach. Named once so the two
 #: tests that make opposite claims about it cannot disagree about which row they mean.
@@ -335,18 +344,18 @@ async def test_a_real_registry_as_traded_fails_over_and_skips_the_adjusted_sourc
     The plan asked for ``fetch.calls == ["trendlyne-ohlc", "nse-bhavcopy"]``. That cannot happen:
     ``trendlyne-ohlc`` publishes ``split_adjusted``, so an as-traded request SKIPS it on basis and
     spends zero requests on it. The real claim is stronger and is the one asserted here -- on
-    :data:`bfinance.sources.registry.DEFAULT`, with the first as-traded source failing, the second
-    answers, and the adjusted source is recorded as a skip and is **absent from the call list**.
+    :data:`bfinance.sources.registry.DEFAULT`, with the two as-traded sources ahead of the bhavcopy
+    failing, the bhavcopy answers, and every adjusted source is recorded as a skip and is **absent
+    from the call list**.
 
     ``requires=("Close", "Volume")`` is what makes the failover reachable at all, and that is a
-    property of the shipped table rather than of this test. The two as-traded rows are the only
-    failover pair on this capability, and they are not interchangeable for a full OHLCV request:
-    ``marketlens-close`` publishes Close and Volume and no Open/High/Low, so an ordinary OHLCV
-    ``history()`` passes it over on columns without a request and leaves the bhavcopy as the only
-    as-traded row left. Both rows publish Close and Volume, so a request narrowed to those two is
-    the one request on which this pair can fail over -- and the failover itself is unchanged: the
-    first eligible source fails and the second answers, with the adjusted row passed over on basis
-    before either of them is called.
+    property of the shipped table rather than of this test. On v3 the as-traded rows on this
+    capability are ``lake-primary`` (first, at priority 0), ``marketlens-close`` and
+    ``nse-bhavcopy``; they are not interchangeable for a full OHLCV request, because marketlens
+    publishes Close and Volume and no Open/High/Low, so an ordinary OHLCV ``history()`` passes it
+    over on columns. All three publish Close and Volume, which is what lets a narrow request fail
+    over across them. The two split-adjusted rows (``upstox-ohlc`` and ``trendlyne-ohlc``) are
+    passed over on basis before any eligible source is called.
 
     The registry is the shipped one. A synthetic registry would make this test pass while the
     shipped try-order could be anything, which is exactly the gap this file exists to close: every
@@ -354,6 +363,7 @@ async def test_a_real_registry_as_traded_fails_over_and_skips_the_adjusted_sourc
     """
     fetch = _Fetch(
         {
+            LAKE: ConnectionError("lake-primary is unavailable"),
             "marketlens-close": ConnectionError("marketlens timed out after 30s"),
             BHAVCOPY_SOURCE: _bars(close=250.0),
         }
@@ -363,32 +373,37 @@ async def test_a_real_registry_as_traded_fails_over_and_skips_the_adjusted_sourc
         symbol="ITC", period="5d", actions=False, requires=("Close", "Volume")
     )
 
-    # (1) The real registry, and the real try-order within it. `trendlyne-ohlc` is declared
-    # FIRST (operator decision, 2026-10-13), and it publishes split_adjusted -- so the basis
-    # column removes it from an as-traded request before any request is built, and the order
-    # that actually costs requests is the two as-traded NSE rows that follow it.
-    assert DEFAULT.names_for("price_history")[0] == "trendlyne-ohlc", (
+    # (1) The real registry, and the real try-order within it. `lake-primary` is registered FIRST
+    # in v3 at priority 0, ahead of every live vendor, and the two split-adjusted rows publish a
+    # basis an as-traded request cannot use -- so the basis column removes both before any request
+    # is built, and the rows that actually cost requests are the three as-traded ones, in order.
+    assert DEFAULT.names_for("price_history")[0] == LAKE, (
         "this test is a claim about the SHIPPED try-order; if the registry changed, the claim "
         "changed and this test must be rewritten, not adjusted"
     )
-    assert DEFAULT.names_for("price_history")[1:3] == ("marketlens-close", BHAVCOPY_SOURCE), (
-        "the as-traded rows are what an as-traded request actually reaches, in this order"
+    assert DEFAULT.names_for("price_history")[3:5] == ("marketlens-close", BHAVCOPY_SOURCE), (
+        "the as-traded rows after the two basis-skipped ones are what an as-traded request "
+        "actually reaches, in this order"
     )
 
     # (2) The exact call list. Not "contains", not "at least" -- the order is the failover.
-    assert fetch.calls == ["marketlens-close", BHAVCOPY_SOURCE], (
+    assert fetch.calls == [LAKE, "marketlens-close", BHAVCOPY_SOURCE], (
         f"the cascade must try the registry order and only then fall through; got {fetch.calls}"
     )
 
-    # (3) The basis rule, on the same frame: the adjusted source was considered, recorded, and
-    # never asked. Its absence from `calls` and its presence in `attempts` are different facts and
-    # both are asserted, because "never called" is the stronger claim and only it means a
+    # (3) The basis rule, on the same frame: the adjusted sources were considered, recorded, and
+    # never asked. Their absence from `calls` and their presence in `attempts` are different facts
+    # and both are asserted, because "never called" is the stronger claim and only it means a
     # rate-limited vendor did not pay for a request it could not have honoured.
-    assert TRENDLYNE not in fetch.calls, (
-        f"an as_traded request must not spend a request on a split_adjusted source; got {fetch.calls}"
-    )
+    for adjusted in (UPSTOX, TRENDLYNE):
+        assert adjusted not in fetch.calls, (
+            f"an as_traded request must not spend a request on a split_adjusted source; "
+            f"got {fetch.calls}"
+        )
     outcomes = _outcomes(frame.attrs)
+    assert outcomes[UPSTOX] == SKIPPED_BASIS
     assert outcomes[TRENDLYNE] == SKIPPED_BASIS
+    assert outcomes[LAKE] == "failed"
     assert outcomes["marketlens-close"] == "failed"
     assert outcomes[BHAVCOPY_SOURCE] == "served"
 
@@ -402,20 +417,22 @@ async def test_an_ohlc_request_passes_over_the_close_only_row_without_asking_it(
     """
     The default call, the shipped registry, and the row that would have broken it.
 
-    ``marketlens-close`` is first among the as-traded rows and publishes Close and Volume only, and
-    a close-only frame is a *non-empty* answer as far as the cascade is concerned -- so with the
-    caller's raw ``requires`` (``None`` for every ordinary ``history()``, since the signature
-    default is deliberately not a column list) handed to the cascade, this row was committed to and
-    only then refused by this engine's own post-hoc check: a hard
-    :class:`RealOHLCUnavailableError` with no failover at all, while ``nse-bhavcopy`` -- which
-    publishes every column -- was never asked. The close-only stub below is the real shape, so a
+    ``marketlens-close`` publishes Close and Volume only, and a close-only frame is a *non-empty*
+    answer as far as the cascade is concerned -- so with the caller's raw ``requires`` (``None`` for
+    every ordinary ``history()``, since the signature default is deliberately not a column list)
+    handed to the cascade, this row was committed to and only then refused by this engine's own
+    post-hoc check: a hard :class:`RealOHLCUnavailableError` with no failover at all, while a vendor
+    that publishes every column was never asked. The close-only stub below is the real shape, so a
     request to this row is the refusal; that is the whole reason the shape is scripted here.
 
     The required set is therefore computed once and given to the cascade as well as to the check,
-    which is what makes the row a *skip* rather than a failed attempt.
+    which is what makes the row a *skip* rather than a failed attempt. On v3 the first choice is
+    ``lake-primary`` (full OHLCV, priority 0); it answers this call, and the marketlens skip is still
+    recorded on the frame with zero requests spent on that row.
     """
     fetch = _Fetch(
         {
+            LAKE: _bars(close=250.0),
             "marketlens-close": _marketlens_bars(close=269.0),
             BHAVCOPY_SOURCE: _bars(close=250.0),
         }
@@ -425,7 +442,7 @@ async def test_an_ohlc_request_passes_over_the_close_only_row_without_asking_it(
         symbol="ITC", period="5d", actions=False, auto_adjust=False
     )
 
-    assert fetch.calls == [BHAVCOPY_SOURCE], (
+    assert fetch.calls == [LAKE], (
         "a row that publishes none of the bars an OHLCV frame is made of must be passed over "
         f"WITHOUT a request; got {fetch.calls}"
     )
@@ -442,7 +459,7 @@ async def test_an_ohlc_request_passes_over_the_close_only_row_without_asking_it(
         "my data from that vendor' is answerable without reading the registry; "
         f"got {skip['reason']!r}"
     )
-    assert frame.attrs[PRICE_SOURCE_ATTR] == BHAVCOPY_SOURCE
+    assert frame.attrs[PRICE_SOURCE_ATTR] == LAKE
     for column in ("Open", "High", "Low", "Close", "Volume"):
         assert column in frame.columns, (
             "the winner has to publish the bars the caller asked for; a close-only winner here is "
@@ -463,9 +480,9 @@ async def test_a_healthy_first_choice_is_not_degraded_and_asks_nobody_else():
     be green. Template and rationale taken from
     ``tests/test_sources_cascade.py::TestResolution::test_a_healthy_first_choice_is_not_degraded``.
 
-    ``marketlens-close`` is the first choice for exactly the request it can serve, and that is the
-    narrow one: a full OHLCV ask passes it over on columns before anything is called, so "it
-    answered first" is only observable with the columns it publishes.
+    ``lake-primary`` is the first choice on v3: full OHLCV, registered at priority 0. It answers
+    both a full OHLCV ask and a narrow one, so it is the source "one answer ends the cascade" must
+    now be asserted against; the close-only row is passed over on columns before it is reached.
     """
     fetch = _Fetch({})
 
@@ -473,16 +490,17 @@ async def test_a_healthy_first_choice_is_not_degraded_and_asks_nobody_else():
         symbol="ITC", period="5d", actions=False, requires=("Close", "Volume")
     )
 
-    assert fetch.calls == ["marketlens-close"], (
+    assert fetch.calls == [LAKE], (
         f"one answer ends the cascade; the rest must not be asked. got {fetch.calls}"
     )
-    assert frame.attrs[PRICE_SOURCE_ATTR] == "marketlens-close"
+    assert frame.attrs[PRICE_SOURCE_ATTR] == LAKE
     assert frame.attrs[PRICE_SOURCE_DEGRADED_ATTR] is False, (
         "a source that answered first was not degraded from anything"
     )
     # The basis skips are still recorded, and still are not degradation. This is the distinction
     # the whole flag rests on: "passed over because it cannot serve" is the system working.
     outcomes = _outcomes(frame.attrs)
+    assert outcomes[UPSTOX] == SKIPPED_BASIS
     assert outcomes[TRENDLYNE] == SKIPPED_BASIS
     assert frame.attrs[PRICE_SOURCE_DEGRADED_ATTR] is False
 
@@ -587,22 +605,24 @@ async def test_every_as_traded_source_failing_raises_and_names_every_one_of_them
     The negative control for the failover test, without which the failover could be an artefact of
     the stub.
 
-    Both as-traded sources are asked, both fail, and the call raises -- a caller must never get a
-    frame that looks like data and is nothing. The refusal has to carry the whole attempt ledger,
-    because "which vendor did I already try" is the only thing that makes a retry decision
-    possible, and it is the one piece of context an exception message would otherwise lose.
+    All three as-traded sources on v3 are asked, all fail, and the call raises -- a caller must
+    never get a frame that looks like data and is nothing. The refusal has to carry the whole
+    attempt ledger, because "which vendor did I already try" is the only thing that makes a retry
+    decision possible, and it is the one piece of context an exception message would otherwise
+    lose.
 
     The basis-skipped sources are named too, and separately: they were NOT asked, and a message
     that listed them beside the failures would tell a caller to retry a source that was never
     touched.
 
-    The request is narrowed to the two columns BOTH as-traded rows publish, because a full OHLCV
-    ask passes ``marketlens-close`` over on columns without a request -- it publishes no
-    Open/High/Low -- and a cascade with one eligible row left has nothing to fail over to. Two
+    The request is narrowed to the two columns ALL three as-traded rows publish, because a full
+    OHLCV ask passes ``marketlens-close`` over on columns without a request -- it publishes no
+    Open/High/Low -- and a cascade with one fewer eligible row has less to fail over to. Three
     failures is the scenario this test is about.
     """
     fetch = _Fetch(
         {
+            LAKE: ConnectionError("lake-primary is down"),
             BHAVCOPY_SOURCE: ConnectionError("nse down"),
             "marketlens-close": TimeoutError("marketlens timed out"),
         }
@@ -613,17 +633,18 @@ async def test_every_as_traded_source_failing_raises_and_names_every_one_of_them
             symbol="ITC", period="5d", actions=False, requires=("Close", "Volume")
         )
 
-    assert fetch.calls == ["marketlens-close", BHAVCOPY_SOURCE], (
-        "both eligible as-traded sources must be tried before the call gives up"
+    assert fetch.calls == [LAKE, "marketlens-close", BHAVCOPY_SOURCE], (
+        "every eligible as-traded source must be tried before the call gives up"
     )
     message = str(exc.value)
-    assert BHAVCOPY_SOURCE in message and "marketlens-close" in message
+    assert LAKE in message and BHAVCOPY_SOURCE in message and "marketlens-close" in message
+    assert "lake-primary is down" in message
     assert "nse down" in message and "marketlens timed out" in message
     assert "were not asked at all" in message, (
         "the sources that were skipped on basis are a different diagnosis from the ones that "
         "failed, and the message has to keep them apart"
     )
-    assert TRENDLYNE in message
+    assert UPSTOX in message and TRENDLYNE in message
 
 
 async def test_a_source_answering_with_nothing_is_a_failure_not_an_empty_history():
@@ -635,15 +656,16 @@ async def test_a_source_answering_with_nothing_is_a_failure_not_an_empty_history
     claim about the market that the source never made. So an empty answer is a fall-through, the
     next source is asked, and if nothing else answers the call raises.
 
-    The vendor scripted to answer with nothing is the FIRST source the request actually reaches, so
-    the fall-through is observable as a second request: the request is narrowed to the two columns
-    ``marketlens-close`` publishes, which is what makes that row reachable at all.
+    The vendors scripted to answer with nothing are the first two sources the request actually
+    reaches on v3, so the fall-through is observable as further requests: the request is narrowed
+    to the two columns ``marketlens-close`` publishes, which is what makes that row reachable at
+    all, and the bhavcopy then answers with whole bars.
     """
+    empty = pd.DataFrame(columns=["Close", "Volume"], index=pd.DatetimeIndex([], name="Date"))
     fetch = _Fetch(
         {
-            "marketlens-close": pd.DataFrame(
-                columns=["Close", "Volume"], index=pd.DatetimeIndex([], name="Date")
-            ),
+            LAKE: empty,
+            "marketlens-close": empty,
             BHAVCOPY_SOURCE: _bars(close=269.0),
         }
     )
@@ -652,7 +674,7 @@ async def test_a_source_answering_with_nothing_is_a_failure_not_an_empty_history
         symbol="ITC", period="5d", actions=False, requires=("Close", "Volume")
     )
 
-    assert fetch.calls == ["marketlens-close", BHAVCOPY_SOURCE]
+    assert fetch.calls == [LAKE, "marketlens-close", BHAVCOPY_SOURCE]
     assert frame.attrs[PRICE_SOURCE_ATTR] == BHAVCOPY_SOURCE
     assert frame.attrs[PRICE_SOURCE_DEGRADED_ATTR] is True
     assert not frame.empty
@@ -844,14 +866,14 @@ async def test_the_four_keys_are_present_on_an_empty_frame_from_the_cascade_too(
     """
     unusable = _bars(close=100.0)
     unusable["Close"] = "n/a"
-    fetch = _Fetch({BHAVCOPY_SOURCE: unusable})
+    fetch = _Fetch({LAKE: unusable})
 
     frame = await _engine(fetch).fetch_history(
         symbol="ITC", period="5d", actions=False, auto_adjust=False
     )
 
     assert frame.empty
-    assert frame.attrs[PRICE_SOURCE_ATTR] == BHAVCOPY_SOURCE, (
+    assert frame.attrs[PRICE_SOURCE_ATTR] == LAKE, (
         "the resolution happened and its winner is known even though no bar survived tidying"
     )
     assert frame.attrs[PRICE_SOURCE_DEGRADED_ATTR] is False
@@ -869,13 +891,16 @@ async def test_the_detail_sentence_names_what_failed_and_why():
     stays in ``attempts``; the sentence is the summary, and the two assertions below are what keep
     them from being the same string twice.
 
-    The failing row is ``marketlens-close`` -- the first source a narrowed as-traded request reaches
-    -- and ``nse-bhavcopy`` answers behind it, so the sentence has both a failure and a winner to
-    name. The request is narrowed to the two columns both rows publish, which is what makes the
-    first of them reachable.
+    The failing rows are ``lake-primary`` -- the first source a narrowed as-traded request reaches
+    on v3 -- and ``marketlens-close``; ``nse-bhavcopy`` answers behind them, so the sentence has
+    both failures and a winner to name. The request is narrowed to the two columns all three rows
+    publish, which is what makes the first two reachable.
     """
     fetch = _Fetch(
-        {"marketlens-close": ConnectionError("marketlens.nseindia.com refused the connection")}
+        {
+            LAKE: ConnectionError("lake-primary is unavailable"),
+            "marketlens-close": ConnectionError("marketlens.nseindia.com refused the connection"),
+        }
     )
 
     frame = await _engine(fetch).fetch_history(
@@ -883,10 +908,12 @@ async def test_the_detail_sentence_names_what_failed_and_why():
     )
 
     detail = frame.attrs[PRICE_SOURCE_DETAIL_ATTR]
+    assert LAKE in detail
     assert "marketlens-close" in detail
     assert "nse-bhavcopy" in detail
     assert "nseindia.com refused the connection" in detail
     assert "DEGRADED" in detail
+    assert UPSTOX in detail, "and a source that was passed over must be named as passed over"
     assert TRENDLYNE in detail, "and a source that was passed over must be named as passed over"
     assert "publishes only the split_adjusted basis" in detail
     assert "MEASURED BEFORE RANKED" not in detail, (

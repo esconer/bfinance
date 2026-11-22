@@ -775,30 +775,33 @@ class TestUnavailability:
 
         assert "1 source, no redundancy" in DEFAULT.capability_report()
         assert "no other publisher exists upstream" in DEFAULT.capability_report()
-        # Five price rows, not four: `trendlyne-ohlc` joined the table. It is a real row on a
-        # real basis, so the redundancy line has to count it -- a report that said "4 sources"
-        # while the table held five would be the same class of lie this package exists to stop.
-        assert "5 sources" in DEFAULT.capability_report()
+        # Seven price rows on v3, not five: `lake-primary` (priority 0) and `upstox-ohlc` joined
+        # the table. Both are real rows on real bases, so the redundancy line has to count them --
+        # a report that said "5 sources" while the table held seven would be the same class of lie
+        # this package exists to stop. The registry as a whole holds fifteen sources.
+        assert len(DEFAULT) == 15
+        assert "7 sources" in DEFAULT.capability_report()
 
         planned = plan("price_history", basis=Basis.AS_TRADED, registry=DEFAULT, health=HealthLedger())
-        # Registration order IS the try-order. `trendlyne-ohlc` is DECLARED FIRST (operator
-        # decision, 2026-10-13: the default vendor, with the NSE rows as the cascade behind it).
-        # Declaring it first does NOT make it answer an as-traded request: a live side-by-side
-        # over 14 symbols x 2 windows on 2026-09-30 measured the second vendor's series to be
-        # as_traded_split_bonus_adjusted, not as_traded -- HDFCBANK, MOTHERSON and NESTLEIND
-        # disagreed with the bhavcopy by exactly their own corporate-action factor on 62 of 62
-        # sessions. So the row declares SPLIT_ADJUSTED and is skipped -- never called -- for an
-        # as-traded request. Basis, not position, is what routes the call; position only decides
-        # among rows that publish the requested basis, and for SPLIT_ADJUSTED this row is the only
-        # wired one, so it already won every request it could serve before it moved.
-        # The test that this skip is real, and that it costs no request, is
+        # Registration order IS the try-order. On v3 `lake-primary` is DECLARED FIRST (priority 0,
+        # ahead of every live vendor), followed by `upstox-ohlc` and `trendlyne-ohlc`. Declaring the
+        # two split-adjusted rows ahead of the NSE rows does NOT make them answer an as-traded
+        # request: a live side-by-side over 14 symbols x 2 windows on 2026-09-30 measured the
+        # second vendor's series to be as_traded_split_bonus_adjusted, not as_traded -- HDFCBANK,
+        # MOTHERSON and NESTLEIND disagreed with the bhavcopy by exactly their own corporate-action
+        # factor on 62 of 62 sessions. So both rows declare SPLIT_ADJUSTED and are skipped -- never
+        # called -- for an as-traded request. Basis, not position, is what routes the call; position
+        # only decides among rows that publish the requested basis. The test that this skip is real,
+        # and that it costs no request, is
         # `TestCascade.test_the_price_basis_column_is_what_routes_an_as_traded_request`.
         assert [s.name for s in planned.ordered] == [
-            "trendlyne-ohlc", "marketlens-close", "nse-bhavcopy",
-            "screener-chart", "vendor-b-adjustments",
+            "lake-primary", "upstox-ohlc", "trendlyne-ohlc",
+            "marketlens-close", "nse-bhavcopy", "screener-chart", "vendor-b-adjustments",
         ]
         skipped = {a.provider: a for a in planned.attempts}
-        assert set(skipped) == {"screener-chart", "trendlyne-ohlc", "vendor-b-adjustments"}
+        assert set(skipped) == {
+            "upstox-ohlc", "trendlyne-ohlc", "screener-chart", "vendor-b-adjustments",
+        }
         assert all(a.outcome == SKIPPED_BASIS for a in skipped.values())
 
 
@@ -1437,23 +1440,24 @@ class TestPublicSurface:
         assert Basis.AS_TRADED.mismatch_note(Basis.SPLIT_ADJUSTED) == price
 
     def test_the_statements_cascade_is_registered_as_exactly_one_row(self):
-        """Not two, one per vendor. The sub-cascade already is a cascade.
+        """One sub-cascade row, plus the v3 lake row. The sub-cascade already is a cascade.
 
-        Registering its two vendors as two rows here would duplicate a table that is already
+        Registering the statements vendors as two rows here would duplicate a table that is already
         correct, and would give a caller two places to configure one thing — while losing the
         statements package's own four measured refusals, which are better than anything this layer
-        could paraphrase.
+        could paraphrase. v3 adds ``lake-primary`` alongside it: a separate capability of the local
+        lake that also publishes statements, not a second vendor of the statements sub-cascade.
         """
         rows = DEFAULT.specs_for("statements")
-        assert [s.name for s in rows] == [STATEMENTS_PROVIDER]
+        assert [s.name for s in rows] == [STATEMENTS_PROVIDER, "lake-primary"]
         assert rows[0].module == "bfinance.statements"
         assert rows[0].bases == (Basis.CONSOLIDATED, Basis.STANDALONE)
         # It is on the accounting axis, so a price-basis request skips it rather than being served
         # a balance sheet.
         assert rows[0].bases[0].axis is BasisAxis.ACCOUNTING
-        # And no other row claims the statements capability.
+        # And no row beyond the sub-cascade and the lake claims the statements capability.
         owners = [s.name for s in DEFAULT.all_specs() if "statements" in s.capabilities]
-        assert owners == [STATEMENTS_PROVIDER]
+        assert owners == [STATEMENTS_PROVIDER, "lake-primary"]
 
     def test_the_registry_is_rebuildable_and_its_rows_are_immutable(self):
         """A fresh table, and rows nobody can edit in place.

@@ -71,6 +71,9 @@ from bfinance.utils.exceptions import BFinanceError
 BHAVCOPY = "nse-bhavcopy"
 MARKETLENS = "marketlens-close"
 TRENDLYNE = "trendlyne-ohlc"
+#: v3's priority-0 price row, ahead of every live vendor in the shipped registry.
+LAKE = "lake-primary"
+UPSTOX = "upstox-ohlc"
 
 #: Four sessions, so the window arithmetic has more than one bar and the trailing averages in
 #: ``build_info_dict`` have something to average.
@@ -282,18 +285,19 @@ class TestColumnSkip:
             requires=("Open", "High", "Low", "Close"),
         )
 
-        assert result.source == BHAVCOPY, (
-            "the bhavcopy is the row that publishes bars, so an OHLC request is routed to it; a "
-            "winner of marketlens-close here would mean the column filter did nothing"
+        assert result.source == LAKE, (
+            "the lake is the first row that publishes full bars on v3, so an OHLC request is "
+            "routed to it; a winner of marketlens-close here would mean the column filter did "
+            "nothing"
         )
-        assert fetch.calls == [BHAVCOPY]
+        assert fetch.calls == [LAKE]
         assert list(result.value.columns) == ["Open", "High", "Low", "Close", "Volume"]
 
         # (c) The skip is recorded, with its own outcome and a reason naming what is missing.
         #
         # Read off ``plan()``, not off ``resolved.attempts``: resolve() stops recording the moment a
         # provider answers, which is right for "what happened" and wrong for "what was passed over"
-        # -- and marketlens is ordered AFTER the bhavcopy here, so it is passed over behind the
+        # -- and marketlens is ordered AFTER the lake here, so it is passed over behind the
         # winner. That is exactly what plan() exists to answer, without calling anything.
         planned = plan(
             "price_history", basis=sources.Basis.AS_TRADED, registry=DEFAULT,
@@ -306,6 +310,7 @@ class TestColumnSkip:
         assert "Volume" in skipped[MARKETLENS].reason
         # The basis skips are still distinguished from the column skip: two different reasons, and
         # "why is my data from that vendor" has to be answerable for both.
+        assert skipped[UPSTOX].outcome == SKIPPED_BASIS
         assert skipped[TRENDLYNE].outcome == SKIPPED_BASIS
         assert skipped["screener-chart"].outcome == SKIPPED_BASIS
         assert result.degraded is False, (
@@ -318,8 +323,8 @@ class TestColumnSkip:
 
         ``sources=`` is the caller's own try-order, which is the documented way to choose a vendor
         for one call without mutating the registry. Without it the shipped order would route a
-        Close-only request to the bhavcopy -- which can serve it, correctly, at 70x the price --
-        because column eligibility is a filter, not a ranking.
+        Close-only request to the lake first, and then to the bhavcopy -- which can serve it,
+        correctly, at 70x the price -- because column eligibility is a filter, not a ranking.
         """
         fetch = _Fetch()
 
@@ -410,20 +415,29 @@ class TestColumnSkip:
         ``trendlyne-ohlc`` publishes the full OHLCV five, so on columns it is eligible -- and it is
         still never called for an as_traded request. A column filter that could override the basis
         rule would make this row reachable, and the measured cost of that is a series carrying a
-        corporate-action-sized move that never happened.
+        corporate-action-sized move that never happened. On v3 the first choice (``lake-primary``)
+        answers before the cascade reaches either split-adjusted row, so the skip is read off
+        ``plan()`` -- the same computation resolve() uses -- while the call list proves no request
+        was spent on the ineligible rows.
         """
         fetch = _Fetch()
 
-        result = resolve(
+        resolve(
             "price_history", basis=sources.Basis.AS_TRADED, registry=DEFAULT,
             health=HealthLedger(), fetch=fetch, requires=("Open", "High", "Low", "Close"),
         )
-
-        assert TRENDLYNE not in fetch.calls
-        attempt = next(a for a in result.attempts if a.provider == TRENDLYNE)
-        assert attempt.outcome == SKIPPED_BASIS, (
-            "the basis rule is checked first, so the reason given is the one that actually applies"
+        planned = plan(
+            "price_history", basis=sources.Basis.AS_TRADED, registry=DEFAULT,
+            health=HealthLedger(), requires=("Open", "High", "Low", "Close"),
         )
+
+        assert TRENDLYNE not in fetch.calls and UPSTOX not in fetch.calls
+        for name in (UPSTOX, TRENDLYNE):
+            attempt = next(a for a in planned.attempts if a.provider == name)
+            assert attempt.outcome == SKIPPED_BASIS, (
+                "the basis rule is checked first, so the reason given is the one that actually "
+                "applies"
+            )
 
     def test_every_eligible_source_short_of_a_column_is_a_refusal_not_an_unavailability(self):
         """Nothing went wrong and retrying cannot help, so it must not read as an outage.
@@ -483,7 +497,7 @@ class TestRequiresNoneChangesNothing:
 
         Treating it as a requirement would skip every price row for an empty list of columns, which
         is a refusal nobody asked for. The winner is therefore whichever row the registry puts
-        first among the as-traded rows -- ``marketlens-close`` since the 2026-10-13 reorder --
+        first among the as-traded rows -- ``lake-primary``, registered at priority 0 on v3 --
         which is what makes the second assertion the load-bearing one: an empty tuple filters
         nothing and this row is reached on its own merits rather than being the row that happened
         to be left.
@@ -493,7 +507,7 @@ class TestRequiresNoneChangesNothing:
             "price_history", basis=sources.Basis.AS_TRADED, registry=DEFAULT,
             health=HealthLedger(), fetch=fetch, requires=(),
         )
-        assert result.source == MARKETLENS
+        assert result.source == LAKE
         assert not any(a.outcome == SKIPPED_COLUMNS for a in result.attempts)
 
     def test_a_default_history_call_is_untouched_by_the_keyword(self):
@@ -504,7 +518,8 @@ class TestRequiresNoneChangesNothing:
         is in the snapshot below is the ENGINE's requirement, which is not the keyword's: an
         ordinary history is an OHLCV history, so the four price columns are what the cascade is
         planned with, and ``marketlens-close`` is passed over for publishing no Open/High/Low while
-        the other three are passed over for being on a different basis.
+        the four rows on a different basis are passed over for that. ``lake-primary`` is the first
+        choice on v3 and serves the call.
         """
         with_none = awaitable(_engine(_Fetch({})), requires=None)
         without = awaitable(_engine(_Fetch({})))
@@ -523,17 +538,18 @@ class TestRequiresNoneChangesNothing:
         ]
         assert list(with_none["Close"]) == list(without["Close"])
         assert _outcomes(with_none.attrs) == _outcomes(without.attrs)
-        # The whole ledger, merges and all: the bhavcopy served, marketlens-close was passed over
-        # for publishing no Open/High/Low, and the three rows that publish a different basis were
-        # passed over for that.
+        # The whole ledger, merges and all: the lake served, marketlens-close was passed over for
+        # publishing no Open/High/Low, and the four rows on a different basis were passed over for
+        # that. The bhavcopy is never reached because the cascade stops at the first answer.
         assert _outcomes(with_none.attrs) == {
+            LAKE: SERVED,
+            UPSTOX: SKIPPED_BASIS,
             TRENDLYNE: SKIPPED_BASIS,
             MARKETLENS: SKIPPED_COLUMNS,
-            BHAVCOPY: SERVED,
             "screener-chart": SKIPPED_BASIS,
             "vendor-b-adjustments": SKIPPED_BASIS,
         }
-        assert with_none.attrs[PRICE_SOURCE_ATTR] == without.attrs[PRICE_SOURCE_ATTR] == BHAVCOPY
+        assert with_none.attrs[PRICE_SOURCE_ATTR] == without.attrs[PRICE_SOURCE_ATTR] == LAKE
         assert with_none.attrs.get("bfinance_price_source_columns") is None, (
             "a full OHLCV frame is not a column-narrow one, so it must not carry the narrow key and "
             "let a consumer read it as one"
@@ -676,8 +692,10 @@ class TestInfoMakesANarrowRequest:
 
         assert ticker_mod.INFO_HISTORY_COLUMNS == ("Close", "Volume")
         assert ticker_mod.INFO_PRICE_SOURCES == (MARKETLENS, BHAVCOPY)
+        # The shipped try-order is the v3 one: the lake at priority 0, two split-adjusted rows,
+        # then the close-only and full-OHLCV NSE rows, then the remaining two adjusted rows.
         assert [s.name for s in DEFAULT.specs_for("price_history")] == [
-            TRENDLYNE, MARKETLENS, BHAVCOPY, "screener-chart", "vendor-b-adjustments",
+            LAKE, UPSTOX, TRENDLYNE, MARKETLENS, BHAVCOPY, "screener-chart", "vendor-b-adjustments",
         ]
         # Both rows in the documented cheap order really can serve the narrow request, which is
         # what makes the pair a failsafe rather than a guess.
