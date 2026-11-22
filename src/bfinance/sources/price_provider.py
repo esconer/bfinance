@@ -664,25 +664,9 @@ class PriceProvider:
         return headers
 
     async def _throttle_pacing(self) -> None:
-        """Reserve a global pacing slot, so concurrent readers burst once rather than N times."""
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _GLOBAL_PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait_sec = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(
-                    0.01, 0.05
-                )
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _GLOBAL_PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(_GLOBAL_LAST_REQUEST_TIME, self._last_request_time)
+        """Share one process-wide pacing clock per host so trendlyne.com stays <= 1 req/s."""
+        from bfinance.utils.pacing import pace_host_async
+        await pace_host_async(BASE_URL, self.min_request_interval_ms)
 
     def _absolute(self, path: str) -> str:
         return path if path.startswith("http") else f"{BASE_URL}{path}"
@@ -868,17 +852,16 @@ class PriceProvider:
         this method and keep a schema failure from being mistaken for a stale credential.
         """
         path = build_ohlc_path(stock_id, token)
-        try:
-            return await self._get_json(path, referer=page_url), self._absolute(path)
-        except UpstreamServiceError:
-            # The token rotates. Re-scrape exactly once, and only if it actually changed, so a
-            # genuinely rejected token costs one page fetch rather than a retry storm.
+        payload = await self._get_json(path, referer=page_url)
+        head = payload.get("head") if isinstance(payload, dict) else None
+        if isinstance(head, dict) and str(head.get("status", "")).strip() != "0":
             fresh = await self._token_async(stock_id, page_path, force_refresh=True)
-            if fresh == token:
-                raise
-            logger.info("the OHLC token for stock %s rotated; retried once.", stock_id)
-            retry_path = build_ohlc_path(stock_id, fresh)
-            return await self._get_json(retry_path, referer=page_url), self._absolute(retry_path)
+            if fresh != token:
+                logger.info("the OHLC token for stock %s rotated; retried once.", stock_id)
+                retry_path = build_ohlc_path(stock_id, fresh)
+                payload = await self._get_json(retry_path, referer=page_url)
+                return payload, self._absolute(retry_path)
+        return payload, self._absolute(path)
 
     def price_history(
         self,

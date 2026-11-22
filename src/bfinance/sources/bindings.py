@@ -163,6 +163,8 @@ def load_adapter(path: str) -> Callable[[Any, Mapping[str, Any]], Any]:
 #: module's own path eleven times. Values are strings; importing this module resolves no adapter
 #: and no source.
 PATH: Dict[str, str] = {
+    "lake": f"{__name__}.lake_read",
+    "upstox": f"{__name__}.upstox_history",
     "statements": f"{__name__}.statements_cascade",
     "bhavcopy": f"{__name__}.nse_bhavcopy_range",
     "marketlens": f"{__name__}.marketlens_history",
@@ -380,11 +382,13 @@ def macro_index_series(entry: Any, request: Mapping[str, Any]) -> Any:
     :func:`bfinance.nse.macro.select_index`.
     """
     given = _require(request, "day")
-    frame = entry(given["day"])
+    frame = _resolved(entry(given["day"]))
     capability = str(request.get("capability") or "")
-    if capability == "index_valuation" and request.get("index"):
-        from bfinance.nse.macro import select_index
+    from bfinance.nse.macro import INDIA_VIX, select_index
 
+    if capability == "india_vix":
+        return _resolved(select_index(frame, INDIA_VIX))
+    if capability == "index_valuation" and request.get("index"):
         return _resolved(select_index(frame, str(request["index"])))
     return frame
 
@@ -450,7 +454,9 @@ def universe_archive(entry: Any, request: Mapping[str, Any]) -> Any:
             f"a universe archive built from {type(archive).__name__} has no membership_asof "
             f"reader; point the registry entry at the method that exists rather than guessing"
         )
-    return _resolved(reader(**_require(request, "index", "on")))
+    index_name = _require(request, "index")["index"]
+    as_of = request.get("as_of") if request.get("as_of") is not None else _require(request, "on")["on"]
+    return _resolved(reader(index=index_name, as_of=as_of))
 
 
 @_register("bfinance.sources.bindings.costs_quote")
@@ -505,3 +511,33 @@ def ownership_read(entry: Any, request: Mapping[str, Any]) -> Any:
         if request.get(optional) is not None:
             given[optional] = request[optional]
     return _resolved(reader(**given))
+
+
+@_register("bfinance.sources.bindings.lake_read")
+def lake_read(entry: Any, request: Mapping[str, Any]) -> Any:
+    """Read price_history or statements from the configured MIT LakeClient."""
+    client = entry() if callable(entry) else entry
+    capability = str(request.get("capability") or "price_history")
+    symbol = _require(request, "symbol")["symbol"]
+    if capability == "statements":
+        return _resolved(
+            client.fundamentals(
+                symbol,
+                period_type=request.get("frequency"),
+                as_of=request.get("as_of"),
+            )
+        )
+    basis = str(request.get("basis") or "as_traded")
+    mode = "raw" if basis == "as_traded" else ("split_adjusted" if basis == "split_adjusted" else "total_return")
+    return _resolved(
+        client.history(symbol, start=request.get("start"), end=request.get("end"), exchange=request.get("exchange"), mode=mode)
+    )
+
+
+@_register("bfinance.sources.bindings.upstox_history")
+def upstox_history(entry: Any, request: Mapping[str, Any]) -> Any:
+    kwargs: Dict[str, Any] = dict(_require(request, "symbol"))
+    for optional in ("start", "end", "exchange", "isin"):
+        if request.get(optional) is not None:
+            kwargs[optional] = request[optional]
+    return _resolved(entry(**kwargs))

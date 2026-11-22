@@ -282,6 +282,17 @@ def plan(
         if spec.name in disabled:
             excluded[spec.name] = "disabled by the caller for this call"
 
+    from bfinance.config import get_config
+    policy = get_config().policy
+    if only is None:
+        for spec in specs:
+            if spec.name in excluded:
+                continue
+            if policy == "lake_only" and not spec.name.startswith("lake-"):
+                excluded[spec.name] = "excluded by policy='lake_only'"
+            elif policy == "live_only" and spec.name.startswith("lake-"):
+                excluded[spec.name] = "excluded by policy='live_only'"
+
     eligible = [spec for spec in specs if spec.name not in excluded]
     led.register(eligible)
 
@@ -429,7 +440,7 @@ def resolve(
     """
     reg = DEFAULT if registry is None else registry
     led = default_ledger() if health is None else health
-    req = dict(request or {})
+    req = {"capability": capability, **(request or {})}
 
     if not reg.is_registered(capability):
         raise SourceCapabilityError(reg.capability_error(capability))

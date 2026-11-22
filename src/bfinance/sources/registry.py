@@ -565,6 +565,40 @@ def build_default() -> Registry:
         )
     )
 
+    # -- Lake Primary (Local synced Parquet OR remote URL .pack) -------------- #
+    registry.register(
+        SourceSpec(
+            name="lake-primary",
+            capabilities=("price_history", "statements"),
+            bases=(Basis.AS_TRADED, Basis.SPLIT_ADJUSTED, Basis.DIVIDEND_ADJUSTED, Basis.CONSOLIDATED),
+            note=(
+                "MIT read-only LakeClient reading local synced Parquet (<5ms) or remote HTTPS "
+                "by_ticker .pack byte-ranges (~120ms) published by bfinance-datalake."
+            ),
+            provides=("Open", "High", "Low", "Close", "Volume"),
+            module="bfinance.lake.client",
+            entry="default_lake",
+            adapter=_BINDINGS["lake"],
+        )
+    )
+
+    # -- Upstox Public V2 (1-req ISIN-keyed Equities + ETFs) ------------------ #
+    registry.register(
+        SourceSpec(
+            name="upstox-ohlc",
+            capabilities=("price_history",),
+            bases=(Basis.SPLIT_ADJUSTED,),
+            note=(
+                "Upstox Public V2 daily historical candles keyed by ISIN (NSE_EQ / BSE_EQ). "
+                "1 HTTP call covers both equities and ETFs; split-adjusted at source."
+            ),
+            provides=("Open", "High", "Low", "Close", "Volume"),
+            module="bfinance.sources.upstox",
+            entry="price_history",
+            adapter=_BINDINGS["upstox"],
+        )
+    )
+
     # -- price history: five sources, three different bases ------------------- #
     registry.register(
         SourceSpec(
@@ -749,7 +783,7 @@ def build_default() -> Registry:
                 "down NSE is a total outage for this capability and no failover will help."
             ),
             module="bfinance.nse.macro",
-            entry="india_vix",
+            entry="all_indices",
             adapter=_BINDINGS["macro"],
             upstream_only=True,
         )
