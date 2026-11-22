@@ -1,0 +1,158 @@
+"""
+Upstox Public V2 Historical Candle Client (client-side live source for bfinance).
+
+1 HTTP call (~200ms) for full split-adjusted OHLCV keyed by ISIN (`NSE_EQ|INE...`, `BSE_EQ|...`),
+covering both Equities and ETFs with zero Akamai/WAF friction.
+Registered under Basis.SPLIT_ADJUSTED — never silently spliced onto as-traded bhavcopy bars.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import date, datetime
+from typing import Any, List, Optional, Tuple, Union
+from urllib.parse import quote
+
+import httpx
+import pandas as pd
+
+from bfinance.utils.async_bridge import run_async
+from bfinance.utils.exceptions import RateLimitExceededError, TickerNotFoundError, UpstreamServiceError
+from bfinance.utils.http import LoopClientPool
+from bfinance.utils.pacing import pace_host_async
+
+logger = logging.getLogger("bfinance")
+
+BASE_URL = "https://api.upstox.com"
+PROVENANCE = "upstox_v2_historical"
+PRICE_BASIS = "split_adjusted"
+COLUMNS: Tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
+_MAX_WINDOW_YEARS = 4
+
+
+def _coerce_date(value: Union[str, date, datetime, pd.Timestamp]) -> date:
+    if isinstance(value, pd.Timestamp):
+        return value.date()
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    return pd.Timestamp(value).date()
+
+
+def _resolve_isin(symbol: str, explicit_isin: Optional[str] = None) -> str:
+    if explicit_isin and str(explicit_isin).strip().upper().startswith(("INE", "INF")):
+        return str(explicit_isin).strip().upper()
+    clean = str(symbol).strip().upper()
+    if len(clean) == 12 and clean.startswith(("INE", "INF")):
+        return clean
+    try:
+        from bfinance.lake.client import default_lake
+        ident = default_lake().resolve(clean)
+        if ident.isin:
+            return ident.isin
+    except Exception:
+        pass
+    try:
+        from bfinance.nse import corporate_actions as nse_ca
+        events = nse_ca.corporate_actions(clean)
+        found = nse_ca.isin_from_actions(events)
+        if found:
+            return found
+    except Exception:
+        pass
+    raise TickerNotFoundError(
+        f"Upstox V2 requires an ISIN for {symbol!r}, and none was supplied or resolved."
+    )
+
+
+class UpstoxClient:
+    """Stateless client for Upstox V2 public daily candles, sharing the host-keyed pacer & pool."""
+
+    def __init__(self, *, timeout: float = 20.0, min_request_interval_ms: float = 150.0, proxy: Optional[str] = None) -> None:
+        self.min_request_interval_ms = min_request_interval_ms
+        self._pool = LoopClientPool(timeout=timeout, proxy=proxy)
+
+    async def price_history_async(
+        self,
+        symbol: str,
+        *,
+        start: Union[str, date, datetime] = "2010-01-01",
+        end: Optional[Union[str, date, datetime]] = None,
+        exchange: str = "NSE",
+        isin: Optional[str] = None,
+    ) -> pd.DataFrame:
+        resolved_isin = _resolve_isin(symbol, explicit_isin=isin)
+        segment = "BSE_EQ" if exchange.strip().upper() == "BSE" else "NSE_EQ"
+        instrument_key = quote(f"{segment}|{resolved_isin}", safe="")
+        start_dt = max(_coerce_date(start), date(2008, 1, 1))
+        end_dt = _coerce_date(end) if end is not None else date.today()
+        if end_dt < start_dt:
+            raise ValueError(f"end={end_dt} is before start={start_dt}")
+
+        frames: List[pd.DataFrame] = []
+        cur_start = start_dt
+        async with self._pool.session() as client:
+            while cur_start <= end_dt:
+                win_end = min(end_dt, date(cur_start.year + _MAX_WINDOW_YEARS - 1, 12, 31))
+                url = f"{BASE_URL}/v2/historical-candle/{instrument_key}/day/{win_end:%Y-%m-%d}/{cur_start:%Y-%m-%d}"
+                await pace_host_async(BASE_URL, self.min_request_interval_ms)
+                try:
+                    resp = await client.get(url, headers={"Accept": "application/json"})
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    raise UpstreamServiceError(f"Upstox transport error for {symbol}: {exc}") from exc
+
+                if resp.status_code == 429:
+                    raise RateLimitExceededError(f"Upstox rate limited (HTTP 429) for {symbol}")
+                if resp.status_code == 200:
+                    candles = (resp.json().get("data") or {}).get("candles") or []
+                    if candles:
+                        cdf = pd.DataFrame(candles, columns=["Date", "Open", "High", "Low", "Close", "Volume", "OI"])
+                        idx = pd.to_datetime(cdf["Date"]).dt.tz_localize(None).dt.normalize()
+                        sub = pd.DataFrame(
+                            {
+                                "Open": pd.to_numeric(cdf["Open"], errors="coerce").to_numpy(dtype=float),
+                                "High": pd.to_numeric(cdf["High"], errors="coerce").to_numpy(dtype=float),
+                                "Low": pd.to_numeric(cdf["Low"], errors="coerce").to_numpy(dtype=float),
+                                "Close": pd.to_numeric(cdf["Close"], errors="coerce").to_numpy(dtype=float),
+                                "Volume": pd.to_numeric(cdf["Volume"], errors="coerce").fillna(0).to_numpy(dtype="int64"),
+                            },
+                            index=pd.DatetimeIndex(idx, name="Date"),
+                        )
+                        frames.append(sub)
+                elif resp.status_code not in (400, 404):
+                    raise UpstreamServiceError(f"Upstox returned HTTP {resp.status_code} for {symbol}")
+                cur_start = date(win_end.year + 1, 1, 1)
+
+        if not frames:
+            raise TickerNotFoundError(f"Upstox returned no candles for {symbol} ({segment}|{resolved_isin}).")
+
+        out = pd.concat(frames).sort_index()
+        out = out[~out.index.duplicated(keep="last")]
+        out = out[(out.index >= pd.Timestamp(start_dt)) & (out.index <= pd.Timestamp(end_dt))]
+        out.attrs["bfinance_provenance"] = PROVENANCE
+        out.attrs["bfinance_synthetic_ohlc"] = False
+        out.attrs["bfinance_symbol"] = symbol.strip().upper()
+        out.attrs["bfinance_isin"] = resolved_isin
+        out.attrs["price_basis"] = PRICE_BASIS
+        return out[list(COLUMNS)]
+
+    def price_history(self, symbol: str, **kwargs: Any) -> pd.DataFrame:
+        return run_async(self.price_history_async(symbol, **kwargs))
+
+
+_DEFAULT_CLIENT: Optional[UpstoxClient] = None
+
+
+def price_history(
+    symbol: str,
+    *,
+    start: Union[str, date, datetime] = "2010-01-01",
+    end: Optional[Union[str, date, datetime]] = None,
+    exchange: str = "NSE",
+    isin: Optional[str] = None,
+) -> pd.DataFrame:
+    global _DEFAULT_CLIENT
+    if _DEFAULT_CLIENT is None:
+        _DEFAULT_CLIENT = UpstoxClient()
+    return _DEFAULT_CLIENT.price_history(symbol, start=start, end=end, exchange=exchange, isin=isin)
