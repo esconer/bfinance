@@ -193,7 +193,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 import httpx
 import pandas as pd
 
-from bfinance.utils.exceptions import BFinanceError, ParsingError, UpstreamServiceError
+from bfinance.utils.exceptions import BFinanceError, ParsingError, RateLimitExceededError, UpstreamServiceError
 
 logger = logging.getLogger("bfinance")
 
@@ -1285,7 +1285,7 @@ class ParticipantFlowsClient:
         if result.status in (200, 404):
             return result
         if result.status == 429:
-            raise UpstreamServiceError(
+            raise RateLimitExceededError(
                 f"NSE participant archive rate limited (HTTP 429) for {url}. Slow down."
             )
         raise UpstreamServiceError(
@@ -1895,13 +1895,14 @@ class MutualFundClient:
     ) -> None:
         self.transport = transport or _default_transport(timeout)
         self.cache = cache
+        self._explicit_ttl = ttl_hours is not None
         self.ttl_hours = self.DEFAULT_TTL_HOURS if ttl_hours is None else float(ttl_hours)
 
     # ------------------------------------------------------------ internals
 
     def _ttl_for(self, category: str) -> float:
-        # Explicit at the call site by construction: DEFAULT_TTL_HOURS would be a second source
-        # of truth that can drift from the documented one.
+        if self._explicit_ttl:
+            return self.ttl_hours
         return float(self.CATEGORY_TTL_HOURS.get(category, self.ttl_hours))
 
     @staticmethod

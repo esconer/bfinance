@@ -1872,13 +1872,13 @@ class CostsClient:
             cached = self._cached(ref)
             if cached is not None:
                 return cached
-        await self._throttle()
         kwargs: Dict[str, Any] = {"timeout": self.timeout, "follow_redirects": True}
         if self.transport is not None:
             kwargs["transport"] = self.transport
         last_error: Optional[Exception] = None
         async with httpx.AsyncClient(**kwargs) as client:
             for attempt in range(self.max_retries):
+                await self._throttle()
                 try:
                     response = await client.get(CIRCULAR_URLS[ref], headers=self._headers())
                 except (httpx.TimeoutException, httpx.TransportError) as exc:

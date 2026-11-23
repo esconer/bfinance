@@ -1606,16 +1606,17 @@ class OwnershipClient:
                 _GLOBAL_LAST_REQUEST_TIME, self._last_request_time
             )
 
-    async def _prime_cookie(self, client: httpx.AsyncClient) -> None:
+    async def _prime_cookie(self, client: httpx.AsyncClient, *, force: bool = False) -> None:
         """Fetch the landing page once so a retry carries a session cookie.
 
         Measured as unnecessary for these routes (3/3 HTTP 200 unprimed on 2026-09-28). It exists
         because ``/api/quote-equity`` on the same host 403s even primed, so which routes are
         blocked is a property of the edge, not of the client.
         """
-        if not self.prime_cookie_on_block or self._cookie_primed:
+        if not self.prime_cookie_on_block or (self._cookie_primed and not force):
             return
         try:
+            self._cookies.clear()
             resp = await client.get(LANDING_URL, headers=self._headers(ajax=False))
             if hasattr(resp, "cookies") and resp.cookies:
                 self._cookies.update(resp.cookies)
@@ -1652,7 +1653,7 @@ class OwnershipClient:
 
             if response.status_code in (403, 503) and not blocked_retry_used:
                 blocked_retry_used = True
-                await self._prime_cookie(client)
+                await self._prime_cookie(client, force=True)
                 logger.debug(
                     "ownership: HTTP %d for %s; primed a session cookie and retrying once.",
                     response.status_code, url,
