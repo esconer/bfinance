@@ -20,7 +20,8 @@ logger = logging.getLogger("bfinance")
 
 # The cache-status constants, not the literals: ``bfinance_cache_status`` is what tells a replayed
 # frame from a live fetch, and the module that publishes it is the one place that spells them.
-from bfinance.cache.frame_store import CACHE_STATUS_ATTR, DISABLED_STATUS
+CACHE_STATUS_ATTR = "bfinance_cache_status"
+DISABLED_STATUS = "disabled"
 from bfinance.market.corporate import (
     ACTIONS_SOURCE_NONE,
     ACTIONS_SOURCE_NSE,
@@ -908,29 +909,8 @@ def resolve_price_source_names(
 
 
 def _price_cache_or_default(price_cache):
-    """The frame cache an engine reads through: the caller's, or the default one.
-
-    ``None`` means "the shipped default", and the shipped default is ON, over
-    ``~/.bfinance/frames.db`` (``$BFINANCE_HOME/frames.db`` when that is set). The reason is the
-    defect this exists to remove: ``bhavcopy_range`` spends one archive request per weekday of the
-    span it is handed -- 184 s for ``Ticker("TCS").info`` in the plan's measurement -- and
-    ``Ticker`` constructs this engine with a single argument, so a cache that had to be injected
-    would never be on the path the 184 s was measured on. ``PriceCache(enabled=False)`` is the
-    opt-out, and it is a real one: no lookup, no write, no store file opened.
-
-    Imported here rather than at module scope for the reason the archive reader above is guarded --
-    ``bfinance.market.price_cache`` imports ``bfinance.nse.bhavcopy`` for the trading-day calendar,
-    and a build without that module (or without ``bfinance.cache``) must still construct this
-    engine for the ``ohlc="synthetic"`` path. ``None`` is then the honest answer: no cache, the
-    same call path as before the cache existed.
-    """
-    if price_cache is not None:
-        return price_cache
-    try:
-        from bfinance.market.price_cache import PriceCache  # lazy: see the docstring
-    except ImportError:  # pragma: no cover - depends on whether those modules are installed
-        return None
-    return PriceCache()
+    """Deprecated in v3: LakeClient replaces FrameStore/PriceCache; only honour an explicit caller cache."""
+    return price_cache
 
 
 #: How far back the immutable boundary looks for a trading day. Any seven consecutive days hold at
@@ -1775,6 +1755,9 @@ class OHLCVEngine:
         # being the thing that answers and an offline test quietly reaches the live NSE. Roughly 130
         # call sites construct this engine with two arguments and stub those two objects; the whole
         # reason :class:`PriceSourceRouter` exists is to keep that checkable.
+        from bfinance.config import get_config
+        cfg = get_config()
+        use_lake_default = (not synthetic) and (not price_names) and (self.price_sources is None) and (cfg.policy != "live_only")
         cascade_on = bool(price_names) or self.price_sources is not None
         if synthetic:
             bars = await self._fetch_synthetic_bars(clean_symbol, days, raise_errors)
@@ -1792,6 +1775,10 @@ class OHLCVEngine:
             # that tape, so there is nothing to clamp and nothing to report. Said explicitly so a
             # consumer reading one key on every frame does not have to know which feed was used.
             window_record = {"truncated": False, "detail": ""}
+        elif use_lake_default:
+            bars, mirror_state, price_record, window_record = await self._fetch_lake_or_fallback_bars(
+                symbol, clean_symbol, start, end, days, raise_errors, mirror, requires=requires, policy=cfg.policy
+            )
         elif cascade_on:
             bars, mirror_state, price_record, window_record = await self._fetch_cascade_bars(
                 symbol, clean_symbol, start, end, days, price_names, mirror, requires=requires
@@ -2352,13 +2339,20 @@ class OHLCVEngine:
             end_ts = end_ts.tz_localize(IST) if end_ts.tzinfo is None else end_ts.tz_convert(IST)
         else:
             end_ts = pd.Timestamp.now(tz=IST)
-        floor = pd.Timestamp(BHAVCOPY_FIRST_DATE, tz=IST)
-        window_record = _window_truncation_record(start_ts, floor)
-        if window_record["truncated"]:
-            # The SAME sentence the frame will carry, from the same function, so the log and
-            # attrs cannot drift apart -- the rule _interval_mismatch_detail follows.
-            logger.warning("%s: %s", symbol, window_record["detail"])
-            start_ts = floor
+        needs_bhavcopy_floor = (not names) or (BHAVCOPY_SOURCE in names)
+        if needs_bhavcopy_floor:
+            floor = pd.Timestamp(BHAVCOPY_FIRST_DATE, tz=IST)
+            window_record = _window_truncation_record(start_ts, floor)
+            if window_record["truncated"]:
+                logger.warning("%s: %s", symbol, window_record["detail"])
+                start_ts = floor
+        else:
+            window_record = {"truncated": False, "detail": ""}
+
+        ml_period = next(
+            (p for p, limit in (("1M", 31), ("3M", 92), ("6M", 185), ("1Y", 366), ("5Y", 1830), ("10Y", 3660), ("20Y", 7320)) if days <= limit),
+            "30Y",
+        )
 
         request = {
             "symbol": clean_symbol,
@@ -2369,6 +2363,7 @@ class OHLCVEngine:
             "start": start_ts.strftime("%Y-%m-%d"),
             "end": end_ts.strftime("%Y-%m-%d"),
             "days": days,
+            "period": ml_period,
             "capability": PRICE_CAPABILITY,
         }
         basis = self._requested_price_basis(names, registry)
@@ -3009,6 +3004,54 @@ class OHLCVEngine:
             )
         return rows, state, window_record
 
+    async def _fetch_lake_or_fallback_bars(
+        self,
+        symbol: str,
+        clean_symbol: str,
+        start: Optional[Union[str, datetime]],
+        end: Optional[Union[str, datetime]],
+        days: int,
+        raise_errors: bool,
+        mirror,
+        *,
+        requires: Optional[Sequence[str]],
+        policy: str,
+    ) -> tuple:
+        """Primary v3 path: read raw bars from LakeClient (<5ms local / ~120ms remote), falling back only under lake_first."""
+        from bfinance.lake.client import default_lake
+
+        start_ts = self._window_start(start, days)
+        end_ts = pd.Timestamp(end) if end is not None else pd.Timestamp.now(tz=IST)
+        start_iso, end_iso = start_ts.strftime("%Y-%m-%d"), end_ts.strftime("%Y-%m-%d")
+        try:
+            lake = default_lake()
+            lake_df = await asyncio.to_thread(
+                lake.history, symbol, start=start_iso, end=end_iso, mode="raw"
+            )
+            if lake_df is not None and not lake_df.empty:
+                required = tuple(requires) if requires else ("Open", "High", "Low", "Close")
+                bars = self._tidy_bars(symbol, lake_df, dict(lake_df.attrs), label="lake", required=required)
+                state = _mirror_state(source="lake_local" if lake.has_local else "lake_remote")
+                rec = {
+                    "source": "lake-primary",
+                    "attempts": [{"source": "lake-primary", "outcome": "served", "called": True, "reason": "", "basis": "as_traded"}],
+                    "degraded": False,
+                    "detail": "served from bfinance.lake (authoritative exchange Parquet/packfile)",
+                    "vendor_adjusted": False,
+                }
+                return bars, state, rec, {"truncated": False, "detail": ""}
+        except Exception as exc:
+            if policy == "lake_only":
+                raise RealOHLCUnavailableError(f"{symbol}: Lake read failed under policy='lake_only': {exc}") from exc
+            logger.warning("%s: Lake read missed/failed (%s); falling back to live source.", symbol, exc)
+
+        if policy == "lake_only":
+            raise RealOHLCUnavailableError(f"{symbol}: no bars in Lake for {start_iso}..{end_iso} under policy='lake_only'.")
+        if requires and set(requires).issubset({"Close", "Volume"}):
+            return await self._fetch_cascade_bars(symbol, clean_symbol, start, end, days, ("marketlens-close",), mirror, requires=requires)
+        bars, state, win = await self._fetch_bhavcopy_bars(symbol, clean_symbol, start, end, days, raise_errors, mirror)
+        return bars, state, self._direct_price_source_record("bhavcopy", router_present=False), win
+
     # ------------------------------------------------------------------ the mirror decision
     @staticmethod
     def _mirror_spec(mirror):
@@ -3031,41 +3074,12 @@ class OHLCVEngine:
         return True if value.lower() in _TRUTHY_ENV else value
 
     def _open_mirror(self, mirror) -> tuple:
-        """
-        Turn the opt-in into a usable store, or say plainly why there is not one.
-
-        ``mirror`` is a path, a ``True``/``None`` meaning "the default location", or a ``Mirror``
-        the caller already holds. Returns ``(store_or_None, state)`` and never raises: a broken
-        or absent mirror must degrade to the network with the reason recorded, not take down a
-        price feed that is otherwise fine. The one thing it refuses to do is CREATE the database
-        -- a read must not leave a 0-byte file behind, and a caller who enabled the mirror
-        before backfilling it needs to be told that, not to have an empty database silently
-        created and then reported as "the mirror had no rows for your window".
-
-        Imported inside the function, like ``bhavcopy`` at the top of the module and for the
-        same reason: ``import bfinance`` must not execute an opt-in module, and
-        ``tests/test_public_surface.py`` asks that in a fresh interpreter.
-        """
-        from bfinance.mirror import Mirror, default_mirror_path  # lazy: opt-in isolation
-
-        if isinstance(mirror, Mirror):
-            store = mirror
-        elif mirror is True:
-            store = Mirror(default_mirror_path())
-        else:
-            store = Mirror(mirror)
-        path = Path(store.path)
-        state = _mirror_state(enabled=True, path=str(path))
-        if not path.exists():
-            state["enabled"] = False
-            state["reason"] = (
-                f"no mirror database at {path}. A history() call never creates one: run "
-                f"Mirror({str(path)!r}).sync(start, end) first, or point {MIRROR_ENV_VAR} at a "
-                f"database that exists."
-            )
-            logger.warning("%s: %s", MIRROR_ENV_VAR, state["reason"])
-            return None, state
-        return store, state
+        state = _mirror_state(
+            enabled=False,
+            reason="bfinance.mirror was removed in v3; use bfinance.configure(lake_dir=...) instead.",
+        )
+        logger.warning("%s", state["reason"])
+        return None, state
 
     @staticmethod
     def _mirror_plan(store, start_iso: str, end_iso: str) -> dict:

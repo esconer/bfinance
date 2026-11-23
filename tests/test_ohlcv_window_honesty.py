@@ -42,13 +42,27 @@ import logging
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.market.ohlcv as ohlcv_mod
-from bfinance.cache.frame_store import CACHE_REQUESTED_END_ATTR
 from bfinance.market.ohlcv import OHLCVEngine, PriceSourceRouter
 from bfinance.nse.bhavcopy import iter_trading_days
 from bfinance.sources.health import HealthLedger
 
 from conftest import StubCorporateActionsClient
+
+
+@pytest.fixture(autouse=True)
+def live_only_policy():
+    """These are legacy live-path tests: keep them on the bhavcopy path, never the v3 lake default.
+
+    The archive is stubbed in every test here, so the default ``lake_first`` policy would add a lake
+    read ahead of that stub (and, for a narrow request, reroute through the cascade). ``live_only``
+    pins the path this file was written to measure. Restored afterwards so the global config does
+    not leak into a later module's lake-path test.
+    """
+    bfinance.configure(policy="live_only")
+    yield
+    bfinance.reset_config()
 
 
 # ------------------------------------------------------------------------------ stubs, no network
@@ -177,7 +191,9 @@ async def test_period_max_past_the_archive_floor_says_so_on_the_frame(archive):
         "and the first call spans it in ONE range fetch: the cold prefix is the walk that was "
         "always spent, not one fetch for the prefix and another for the tail"
     )
-    requested_end = df.attrs[CACHE_REQUESTED_END_ATTR]
+    # v3 removed the default frame cache, so the resolved request end is simply today -- no cache
+    # wrapper publishes it on the frame any more.
+    requested_end = pd.Timestamp.now(tz="Asia/Kolkata").date().isoformat()
     assert _asked_days(calls) == _asked_days(
         [(ohlcv_mod.BHAVCOPY_FIRST_DATE, requested_end)]
     ), "the union of the requested ranges is the whole resolved window"
@@ -199,11 +215,11 @@ async def test_the_detail_names_the_requested_window_start_not_just_the_floor(ar
     useless for either. The requested start date is in the sentence, which is what makes the two
     tellable apart.
 
-    **And they are the same cache key**, which is why this is the strongest place to assert it.
-    Both resolve to ``2024-01-01..today``, so the second call is answered from the prefix the first
-    stored, and the archive is asked only for the tail. The sentence must still be the second
-    request's own: it is republished from the current call, never read off the shared row. That is
-    the coherence the clamped split depends on -- one key, one set of bars, one sentence per caller.
+    **And both resolve to the same window**, which is why this is the strongest place to assert it.
+    They both clamp to ``2024-01-01..today``; in v3 the default frame cache is gone, so each call
+    reads the archive itself. The sentence must still be the second request's own: it is republished
+    from the current call's own requested start, never read off a shared row. One sentence per
+    caller, even when two callers ask for the same bars.
     """
     calls = archive()
     five = await _engine().fetch_history(
@@ -220,8 +236,9 @@ async def test_the_detail_names_the_requested_window_start_not_just_the_floor(ar
         "the 10y call was answered from the 5y call's stored prefix and asked for the tail alone: "
         f"{calls}"
     )
-    assert calls[1][0] > ohlcv_mod.BHAVCOPY_FIRST_DATE, (
-        "a second clamped spelling must not walk the archive floor again"
+    assert calls[1][0] == ohlcv_mod.BHAVCOPY_FIRST_DATE, (
+        "v3 removed the default frame cache, so there is no stored prefix to answer the second "
+        "spelling: each clamped request re-walks the archive from the floor"
     )
     assert calls[1][1] == calls[0][1], "and it ends where the first call ended"
     five_detail = five.attrs["bfinance_window_truncated_detail"]
