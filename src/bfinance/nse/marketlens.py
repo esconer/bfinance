@@ -470,9 +470,9 @@ def price_history(symbol: str, period: str = "1Y") -> pd.DataFrame:
     return _default_client().price_history(symbol, period)
 
 
-def price_history_async(symbol: str, period: str = "1Y") -> pd.DataFrame:
+async def price_history_async(symbol: str, period: str = "1Y") -> pd.DataFrame:
     """Async variant of :func:`price_history`."""
-    return _default_client().price_history_async(symbol, period)
+    return await _default_client().price_history_async(symbol, period)
 
 
 def intraday(symbol: str) -> pd.DataFrame:
@@ -480,6 +480,6 @@ def intraday(symbol: str) -> pd.DataFrame:
     return _default_client().intraday(symbol)
 
 
-def intraday_async(symbol: str) -> pd.DataFrame:
+async def intraday_async(symbol: str) -> pd.DataFrame:
     """Async variant of :func:`intraday`."""
-    return _default_client().intraday_async(symbol)
+    return await _default_client().intraday_async(symbol)

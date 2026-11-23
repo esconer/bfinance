@@ -245,24 +245,10 @@ def json_url_for(page: FundamentalsPage, token: str) -> str:
 
 
 async def _throttle_pacing(min_request_interval_ms: float) -> None:
-    """Sleep until the global slot frees, on the screener client's algorithm.
+    """Share one process-wide pacing clock per host so trendlyne.com stays <= 1 req/s."""
+    from bfinance.utils.pacing import pace_host_async
 
-    Reserved under lock so concurrent callers do not burst through the floor, and the jitter is
-    10-50 ms -- small relative to a 1000 ms floor, and there so that a caller making several
-    requests does not produce a metronomic signal.
-    """
-    global _GLOBAL_LAST_REQUEST_TIME
-    wait_sec = 0.0
-    with _GLOBAL_PACING_LOCK:
-        now = time.monotonic()
-        elapsed_ms = (now - _GLOBAL_LAST_REQUEST_TIME) * 1000.0
-        if elapsed_ms < min_request_interval_ms:
-            wait_sec = ((min_request_interval_ms - elapsed_ms) / 1000.0) + random.uniform(0.01, 0.05)
-            _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-        else:
-            _GLOBAL_LAST_REQUEST_TIME = now
-    if wait_sec > 0.0:
-        await asyncio.sleep(wait_sec)
+    await pace_host_async(BASE_URL, min_request_interval_ms)
 
 
 def _headers() -> Dict[str, str]:

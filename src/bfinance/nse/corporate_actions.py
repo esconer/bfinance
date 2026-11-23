@@ -867,7 +867,7 @@ def parse_corporate_actions(
         records.append(
             {
                 "Date": ex_date,
-                "Symbol": (str(row.get("symbol")) or "").strip().upper() or None,
+                "Symbol": (str(row["symbol"]).strip().upper() or None) if row.get("symbol") is not None else None,
                 "Action": action,
                 # Cash dividend per share, unadjusted. The split factor lives in its own column
                 # because a subject can be both at once and one column cannot hold both.
@@ -880,8 +880,8 @@ def parse_corporate_actions(
                 "Subject": subject,
                 "RecordDate": _ex_date(row.get("recDate")),
                 "FaceValue": face_value,
-                "Series": (str(row.get("series")) or "").strip() or None,
-                "Company": (str(row.get("comp")) or "").strip() or None,
+                "Series": (str(row["series"]).strip() or None) if row.get("series") is not None else None,
+                "Company": (str(row["comp"]).strip() or None) if row.get("comp") is not None else None,
                 "ISIN": isin,
             }
         )
@@ -983,6 +983,9 @@ def actions_frame(
     ) else {}
     frame.attrs["bfinance_unconverted_action_rows"] = int(
         events.attrs.get("bfinance_unconverted_action_rows", 0)
+    ) if (events is not None and events.attrs) else 0
+    frame.attrs["bfinance_structural_action_rows"] = int(
+        events.attrs.get("bfinance_structural_action_rows", 0)
     ) if (events is not None and events.attrs) else 0
     frame.attrs["bfinance_dividend_basis"] = "unadjusted_rupees_at_ex_date"
     return frame
@@ -1224,16 +1227,17 @@ class CorporateActionsClient:
                 _GLOBAL_LAST_REQUEST_TIME, self._last_request_time
             )
 
-    async def _prime_cookie(self, client: httpx.AsyncClient) -> None:
+    async def _prime_cookie(self, client: httpx.AsyncClient, *, force: bool = False) -> None:
         """Fetch the landing page once so a retry carries a session cookie.
 
         Measured as **unnecessary** for this route (4/4 HTTP 200 with no cookie primed). It exists
         because the generic ``/api/quote-equity`` on the same host does 403 even primed, so which
         routes are blocked is a property of the edge, not of the client.
         """
-        if not self.prime_cookie_on_block or self._cookie_primed:
+        if not self.prime_cookie_on_block or (self._cookie_primed and not force):
             return
         try:
+            self._cookies.clear()
             resp = await client.get(LANDING_URL, headers=self._headers(ajax=False))
             if hasattr(resp, "cookies") and resp.cookies:
                 self._cookies.update(resp.cookies)
@@ -1254,7 +1258,7 @@ class CorporateActionsClient:
         last_error: Optional[Exception] = None
         blocked_retry_used = False
 
-        for attempt in range(self.max_retries):
+        for attempt in range(self.max_retries + 1):
             await self._throttle_pacing()
             try:
                 response = await client.get(url, headers=self._headers())
@@ -1266,7 +1270,7 @@ class CorporateActionsClient:
 
             if response.status_code in (403, 503) and not blocked_retry_used:
                 blocked_retry_used = True
-                await self._prime_cookie(client)
+                await self._prime_cookie(client, force=True)
                 logger.debug(
                     "corporate actions: HTTP %d for %s; primed a session cookie and retrying once.",
                     response.status_code, url,
@@ -1428,14 +1432,14 @@ def corporate_actions(
     return _default_client().corporate_actions(symbol, start, end, index)
 
 
-def corporate_actions_async(
+async def corporate_actions_async(
     symbol: Optional[str] = None,
     start: Union[str, pd.Timestamp, None] = None,
     end: Union[str, pd.Timestamp, None] = None,
     index: str = "equities",
 ) -> pd.DataFrame:
     """Async variant of :func:`corporate_actions`."""
-    return _default_client().corporate_actions_async(symbol, start, end, index)
+    return await _default_client().corporate_actions_async(symbol, start, end, index)
 
 
 def actions(
@@ -1451,11 +1455,11 @@ def actions(
     return _default_client().actions(symbol, start, end, index)
 
 
-def actions_async(
+async def actions_async(
     symbol: str,
     start: Union[str, pd.Timestamp, None] = None,
     end: Union[str, pd.Timestamp, None] = None,
     index: str = "equities",
 ) -> pd.DataFrame:
     """Async variant of :func:`actions`."""
-    return _default_client().actions_async(symbol, start, end, index)
+    return await _default_client().actions_async(symbol, start, end, index)

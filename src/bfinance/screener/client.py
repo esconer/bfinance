@@ -299,6 +299,8 @@ class ScreenerClient:
                     resp = await client.get(url, params=params)
                     if resp.status_code == 429:
                         saw_429 = True
+                        if attempt == self.max_retries - 1:
+                            break
                         retry_after = _parse_retry_after(resp)
                         backoff = (2 ** attempt) * 2.0 + random.uniform(0.5, 1.5)
                         if retry_after is not None:
@@ -310,6 +312,8 @@ class ScreenerClient:
                         await asyncio.sleep(backoff)
                         continue
                     if 500 <= resp.status_code <= 599:
+                        if attempt == self.max_retries - 1:
+                            break
                         retry_after = _parse_retry_after(resp)
                         backoff = 1.0 * (attempt + 1) + random.uniform(0.2, 0.8)
                         if retry_after is not None:

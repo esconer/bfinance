@@ -3415,25 +3415,10 @@ class TrendlyneClient:
         return headers
 
     async def _throttle_pacing(self) -> None:
-        """Reserve a global pacing slot, so concurrent clients burst once rather than N times."""
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _GLOBAL_PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait_sec = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(
-                    0.01, 0.05
-                )
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _GLOBAL_PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(_GLOBAL_LAST_REQUEST_TIME, self._last_request_time)
+        """Share one process-wide pacing clock per host so trendlyne.com stays <= 1 req/s."""
+        from bfinance.utils.pacing import pace_host_async
+
+        await pace_host_async(self.BASE_URL, self.min_request_interval_ms)
 
     def _absolute(self, path: str) -> str:
         return path if path.startswith("http") else f"{self.BASE_URL}{path}"
@@ -5396,14 +5381,14 @@ def ohlc(
     )
 
 
-def ohlc_async(
+async def ohlc_async(
     symbol: str,
     *,
     include_last_week: bool = True,
     listing_date: Any = None,
 ) -> pd.DataFrame:
     """Async variant of :func:`ohlc`."""
-    return _default_client().ohlc_async(
+    return await _default_client().ohlc_async(
         symbol, include_last_week=include_last_week, listing_date=listing_date
     )
 
