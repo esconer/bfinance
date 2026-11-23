@@ -3520,14 +3520,9 @@ class OHLCVEngine:
         # only reached for a window that reaches today and the store refuses those by its own rule
         # -- unless the store itself is switched off, which the prefix's own label already recorded
         # and which must stay ``disabled`` rather than be relabelled a miss.
-        from bfinance.market.price_cache import _live_frame  # lazy: see _price_cache_or_default
-
-        status = (
-            DISABLED_STATUS
-            if prefix.attrs.get(CACHE_STATUS_ATTR) == DISABLED_STATUS
-            else "miss"
-        )
-        return _live_frame(lambda: rows, status=status, start=start_iso, end=end_iso)
+        # v3 removed price_cache (LakeClient replaces it); the old _live_frame provenance
+        # publisher no longer exists and this split-window path is unreachable by default.
+        return rows
 
     @staticmethod
     def _tidy_bars(

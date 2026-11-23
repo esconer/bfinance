@@ -46,6 +46,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.sources as sources
 from bfinance.market.ohlcv import (
     PRICE_SOURCE_ATTEMPTS_ATTR,
@@ -78,6 +79,21 @@ UPSTOX = "upstox-ohlc"
 #: Four sessions, so the window arithmetic has more than one bar and the trailing averages in
 #: ``build_info_dict`` have something to average.
 _DATES = ["2026-09-21", "2026-09-22", "2026-09-23", "2026-09-24"]
+
+
+@pytest.fixture
+def _live_only_policy():
+    """Pin the pre-v3 live route for the one test that stubs ``bhavcopy_range`` directly.
+
+    Every other test in this file was updated for v3's lake-first registry; a global autouse
+    fixture would break them. This fixture is deliberately opt-in via ``usefixtures`` and resets
+    the environment default afterwards.
+    """
+    bfinance.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bfinance.reset_config()
 
 
 # ============================================================ stubs
@@ -588,6 +604,7 @@ def awaitable_on(engine, registry, requires, sources):
 
 
 class TestNarrowEngineCall:
+    @pytest.mark.usefixtures("_live_only_policy")
     def test_a_narrow_call_does_not_engage_the_cascade_on_its_own(self):
         """``requires`` says which columns, not which vendor -- and the two are orthogonal.
 

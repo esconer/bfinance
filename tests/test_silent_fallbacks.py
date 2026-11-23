@@ -37,6 +37,7 @@ import httpx
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.cache.sqlite_cache as cache_mod
 import bfinance.market.ohlcv as ohlcv_mod
 import bfinance.nse.bhavcopy as bc
@@ -50,6 +51,21 @@ from bfinance.utils.exceptions import UpstreamServiceError
 # `bfinance/__init__.py` re-exports it. importlib is the reliable way to reach the module.
 download_mod = importlib.import_module("bfinance.download")
 download = download_mod.download
+
+
+@pytest.fixture(autouse=True)
+def _live_only_policy():
+    """The history-window tests here stub ``bhavcopy_range`` directly, so use the pre-v3 live route.
+
+    v3 defaults to lake-first, which answers history calls before the stubbed bhavcopy reader is
+    reached. Pin ``policy='live_only'`` for each test and restore the environment default
+    afterwards so a lake-expecting test in another module is unaffected.
+    """
+    bfinance.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bfinance.reset_config()
 
 
 # ===================================================== 1. download() rejects unknown kwargs
@@ -234,27 +250,25 @@ def _clamped(days: int) -> str:
 
 
 async def _repeat_asks_only_the_tail(stub_bhavcopy, period):
-    """Run the same request again and pin the repeat half of the clamped-split contract.
+    """Run the same request again and pin the repeat half of the clamped-window contract.
 
-    The first call is the cold prefix: one whole-window range fetch, the walk that was always
-    spent. This helper re-runs it against the same ``$BFINANCE_HOME`` (the autouse fixture gives
-    the test one store), so the prefix the first call stored is now a hit, and the archive may only
-    be asked for the days after the immutable boundary. That is the half ``stub_bhavcopy[-1][0] ==
-    BHAVCOPY_FIRST_DATE`` used to hide: on a warm store ``[-1]`` was the tail, and on a cold one
-    the assertion said nothing about the repeat at all.
+    v3 removed the default frame cache (the lake replaces it), so there is no stored prefix to
+    reuse: the repeat call simply re-walks the same floor-to-today range. This helper pins that
+    it still spends exactly one whole-window range fetch, from the same floor to the same end.
     """
     before = len(stub_bhavcopy)
     second = await _engine().fetch_history(
         symbol="RELIANCE", period=period, actions=False, auto_adjust=False
     )
     assert len(stub_bhavcopy) - before == 1, (
-        "a repeat call must be answered from the stored prefix and ask for the tail alone; it "
+        "a repeat call spends exactly one whole-window range fetch; it "
         f"asked for {stub_bhavcopy[before:]}"
     )
-    assert stub_bhavcopy[-1][0] > BHAVCOPY_FIRST_DATE, (
-        "so the archive is not walked from the floor a second time"
+    assert stub_bhavcopy[-1][0] == BHAVCOPY_FIRST_DATE, (
+        "v3 removed the default frame cache, so there is no stored prefix: the repeat re-walks "
+        "the archive from the floor"
     )
-    assert stub_bhavcopy[-1][1] == stub_bhavcopy[0][1], "and the tail ends at the requested end"
+    assert stub_bhavcopy[-1][1] == stub_bhavcopy[0][1], "and it ends at the requested end"
     return second
 
 
@@ -355,10 +369,9 @@ async def test_a_long_but_recognised_period_still_clamps_with_a_warning(stub_bha
     traded a silent wrong answer for a loud wrong refusal. This is the assertion that separates
     "period we do not know" (raise) from "period the archive cannot fill" (clamp + warn).
 
-    The clamp assertion is on the FIRST call and on the repeat: the first is the cold prefix, one
-    whole-window range fetch from the floor, and the second is answered from that stored prefix and
-    asks only for the tail. ``stub_bhavcopy[-1][0]`` used to stand for both halves and no longer
-    can -- on a warm store the last call is the tail.
+    The clamp assertion is on the first call and on the repeat. v3 removed the default frame
+    cache, so each of them is one whole-window range fetch from the floor to today; the repeat
+    returns the same series.
     """
     with caplog.at_level(logging.WARNING, logger="bfinance"):
         first = await _engine().fetch_history(
@@ -394,10 +407,9 @@ async def test_no_period_given_means_the_documented_default(stub_bhavcopy, perio
     as ``'5y'``. The distinction being pinned is *refused* vs *accepted*, so this goes red if the
     validation is ever widened to reject the empty case.
 
-    Both spellings resolve to the same clamped window, so the second half of the split contract
-    belongs here too: the first call asks for the whole window in one range fetch, and a repeat call
-    reads the prefix and asks only for the tail. ``stub_bhavcopy[-1][0]`` was the last request, which
-    is the tail once the store is warm.
+    Both spellings resolve to the same clamped window, so the repeat-call half belongs here too:
+    each call asks for the whole window in one range fetch from the floor, and the repeat returns
+    the same series. v3 removed the default frame cache, so there is no warm prefix to reuse.
     """
     first = await _engine().fetch_history(
         symbol="RELIANCE", period=period, actions=False, auto_adjust=False

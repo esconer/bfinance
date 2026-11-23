@@ -48,6 +48,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.market.ohlcv as ohlcv_mod
 from bfinance.market.ohlcv import (
     PRICE_BASIS_AS_TRADED,
@@ -63,6 +64,21 @@ FIXTURES = Path(__file__).parent / "fixtures" / "corporate_actions"
 def _load(name: str):
     with open(FIXTURES / name, encoding="utf-8") as handle:
         return json.load(handle)
+
+
+@pytest.fixture(autouse=True)
+def _live_only_policy():
+    """These live-path tests stub ``bhavcopy_range`` directly, so force the pre-v3 live route.
+
+    v3 defaults to lake-first, which answers history calls before the stubbed bhavcopy reader is
+    reached. Pin ``policy='live_only'`` for each test and restore the environment default
+    afterwards so a lake-expecting test in another module is unaffected.
+    """
+    bfinance.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bfinance.reset_config()
 
 
 # ------------------------------------------------------- the recorded NSE payloads under test

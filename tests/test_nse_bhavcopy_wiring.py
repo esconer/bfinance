@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.market.ohlcv as ohlcv_mod
 from bfinance.market.ohlcv import (
     AdjustmentNotAvailableError,
@@ -36,6 +37,22 @@ from conftest import StubCorporateActionsClient
 _ACTIONS_FIXTURE = Path(__file__).parent / "fixtures" / "corporate_actions" / (
     "nse_reliance_2020_2026.json"
 )
+
+
+@pytest.fixture(autouse=True)
+def _live_only_policy():
+    """These live-path tests stub ``bhavcopy_range`` directly, so force the pre-v3 live route.
+
+    v3 defaults to lake-first, which answers history calls before the stubbed bhavcopy reader is
+    reached. Pin ``policy='live_only'`` for each test and restore the environment default
+    afterwards so a lake-expecting test in another module is unaffected.
+    """
+    bfinance.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bfinance.reset_config()
+
 
 # A real intraday range a +/-0.2% envelope cannot represent: 15% high-low, 10% close-open.
 REAL_BARS = {
@@ -333,13 +350,12 @@ async def test_window_before_the_archive_explains_itself(stub_bhavcopy):
 
 async def test_window_is_clamped_to_the_archive_start_with_a_warning(stub_bhavcopy, caplog):
     """
-    A clamped request is cut at the floor and says so -- and the split does not change the cut.
+    A clamped request is cut at the floor and says so -- on every call.
 
-    The window is clamped in the reader before it reaches the cache, so the first call is one
-    whole-window range fetch beginning at the floor (the cold prefix is the walk that was always
-    spent). A repeat call is answered from that stored prefix and asks only for the tail. Both
-    halves are asserted because ``calls[0]`` alone is the cold-store half: once the store is warm
-    the first recorded call is the tail, and the clamp can only be read off the whole-window one.
+    The window is clamped in the reader before it reaches the archive, so each call is one
+    whole-window range fetch beginning at the floor. v3 removed the default frame cache (the
+    lake replaces it), so a repeat call has no stored prefix to answer from: it re-walks the
+    same floor-to-today range and returns the same series. Both halves are asserted.
     """
     calls = stub_bhavcopy()
     with caplog.at_level("WARNING", logger="bfinance"):
@@ -363,15 +379,16 @@ async def test_window_is_clamped_to_the_archive_start_with_a_warning(stub_bhavco
         symbol="RELIANCE", period="10y", actions=False, auto_adjust=False
     )
     assert len(calls) - before == 1, (
-        "a repeat call is answered from the stored prefix and asks for the tail alone: "
+        "a repeat call spends exactly one whole-window range fetch: "
         f"{calls[before:]}"
     )
-    assert calls[-1][0] > ohlcv_mod.BHAVCOPY_FIRST_DATE, (
-        "so the archive is not walked from the floor a second time"
+    assert calls[-1][0] == ohlcv_mod.BHAVCOPY_FIRST_DATE, (
+        "v3 removed the default frame cache, so there is no stored prefix to answer the repeat: "
+        "each clamped request re-walks the archive from the floor"
     )
-    assert calls[-1][1] == calls[0][1], "and the tail ends at the requested end"
+    assert calls[-1][1] == calls[0][1], "and it ends where the first call ended"
     assert first["Close"].tolist() == second["Close"].tolist(), (
-        "the repeat frame is the same series, prefix and tail together"
+        "the repeat frame is the same series"
     )
 
 
