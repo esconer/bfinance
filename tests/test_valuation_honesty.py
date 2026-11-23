@@ -532,7 +532,7 @@ def test_fast_info_history_is_fetched_once_and_reused_by_info():
     t.fast_info
     assert t.ohlcv_engine.calls == 1
     t.info
-    assert t.ohlcv_engine.calls == 2, "each member fetches its own frame; that is unchanged"
+    assert t.ohlcv_engine.calls == 1, "info reuses fast_info's memoised frame; no second fetch"
 
 
 def test_history_metadata_still_reports_a_real_previous_close():

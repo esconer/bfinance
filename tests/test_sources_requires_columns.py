@@ -791,6 +791,10 @@ class TestInfoMakesANarrowRequest:
             def __init__(self):
                 self._info = None
                 self._profile_degraded = False
+                # B8 memoises the metadata frame here before the narrow history fetch; the stub
+                # must carry the attribute or the raise path fails on an AttributeError instead
+                # of the BFinanceError this test is about.
+                self._history_for_metadata = None
                 self.raise_errors = True
 
             def _ensure_profile(self):

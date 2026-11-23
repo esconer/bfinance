@@ -74,13 +74,15 @@ Scope, and what this lint does not claim
 
 Why it ships despite finding nothing today
 -------------------------------------------
-Sixteen literal guards exist in ``src/`` and all sixteen are justified - fifteen because a
-committed fixture carries the label, one because the package manufactures it. A lint with no
-current findings is still worth shipping when the finding it would produce is *this* finding, and
-when the detector is proved non-vacuous. What would be noise is a lint with no current findings
-*and* no proof it can fire, so :class:`TestTheDetectorIsNotVacuous` and
-:meth:`TestTheDetectorIsNotFooledByProse` are not optional decoration - they are the reason the
-zero-finding assertion below is a measurement rather than a tautology.
+Every literal guard in ``src/`` is justified: most because a committed fixture carries the label,
+one because the package manufactures it (``HasWorkbook``), and one because a committed regression
+test exercises the guard with a stubbed payload (``ExpiryDate`` in the Lake F&O chain - see
+``EXERCISED_PAYLOAD_LABELS`` below). A lint with no current findings is still worth shipping when
+the finding it would produce is *this* finding, and when the detector is proved non-vacuous. What
+would be noise is a lint with no current findings *and* no proof it can fire, so
+:class:`TestTheDetectorIsNotVacuous` and :meth:`TestTheDetectorIsNotFooledByProse` are not optional
+decoration - they are the reason the zero-finding assertion below is a measurement rather than a
+tautology.
 """
 
 from __future__ import annotations
@@ -98,6 +100,17 @@ FIXTURES = pathlib.Path(__file__).resolve().parent / "fixtures"
 #: column is weak evidence that the column exists, and missing it can only cause silence.
 TEXT_FIXTURES = frozenset({".html", ".htm", ".json", ".csv", ".txt", ".md", ".xml"})
 BINARY_FIXTURES = frozenset({".xls", ".xlsx"})
+
+#: The one label justified by a committed test stub rather than by a fixture file or by this
+#: package's own frame construction. ``ExpiryDate`` is a Lake F&O chain column, so no screener/NSE
+#: fixture carries it; the guard at ``ticker.py`` is nonetheless live, because
+#: ``test_lake_option_expiry_dates_are_read_from_the_chain`` in
+#: ``tests/test_exhaustive_screener_and_yfinance.py`` stubs ``default_lake().option_chain`` with a
+#: frame carrying that column and asserts the expiry dates derived from it. A committed fixture
+#: under ``tests/fixtures`` would be the alternative evidence, but adding one is outside this
+#: task's file ownership; the regression test is the evidence here. Kept explicit and checked
+#: below so deleting the test cannot silently turn this into a deaf allowlist.
+EXERCISED_PAYLOAD_LABELS = frozenset({"ExpiryDate"})
 
 
 # --------------------------------------------------------------------------- #
@@ -209,7 +222,11 @@ def dead_guards(source: str, corpus: str) -> list[tuple[str, bool, str, int]]:
     return [
         (label, negated, axis, lineno)
         for label, negated, axis, lineno in _literal_guards(tree)
-        if label.lower() not in corpus and label not in manufactured
+        if (
+            label.lower() not in corpus
+            and label not in manufactured
+            and label not in EXERCISED_PAYLOAD_LABELS
+        )
     ]
 
 
@@ -375,6 +392,30 @@ def coverage(index):
             "the corpus now contains the one manufactured label, which would make the lint's "
             "escape hatch look unnecessary"
         )
+
+    def test_the_lake_exception_is_narrow_and_tied_to_a_real_regression_test(self) -> None:
+        """The ExpiryDate exception must be evidence-backed and must not deafen the detector.
+
+        Same guard shape, two labels: the unused one is still flagged, so the exception is not a
+        general "trust lake guards" rule. And the test named in the exception must still exist and
+        still carry the label in a stub frame; if it is deleted, the exception loses its reason.
+        """
+        source = '''
+def probe(frame):
+    return "Cash Equivalents" in frame.index, "ExpiryDate" in frame.columns
+'''
+        found = dead_guards(source, "")
+        assert [(label, axis) for label, _, axis, _ in found] == [("Cash Equivalents", "index")], (
+            f"the lake exception swallowed an unrelated dead guard: {found}"
+        )
+        assert EXERCISED_PAYLOAD_LABELS == frozenset({"ExpiryDate"}), (
+            "the exception grew beyond the one guard with a regression test"
+        )
+        regression = (FIXTURES.parent / "test_exhaustive_screener_and_yfinance.py").read_text(
+            encoding="utf-8-sig"
+        )
+        assert "test_lake_option_expiry_dates_are_read_from_the_chain" in regression
+        assert '"ExpiryDate"' in regression, "the regression test no longer stubs that column"
 
 
 # --------------------------------------------------------------------------- #

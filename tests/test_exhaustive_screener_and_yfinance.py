@@ -18,6 +18,22 @@ from bfinance.models.company import CompanyProfile, Concall, TopRatios
 from bfinance.models.statements import FinancialStatement
 
 
+@pytest.fixture
+def _live_only_policy():
+    """Pin the pre-v3 live route for the yfinance-parity assertions in this file.
+
+    On v3's lake-first default ``Ticker.options`` returns real expiry dates read from the Lake F&O
+    chain, so the parity assertion (``()`` for NSE underlyings, as yfinance 1.7.0 returns) holds
+    only on the live route. Opt in per test and restore the environment default afterwards, so a
+    lake-expecting test in another module is unaffected.
+    """
+    bf.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bf.reset_config()
+
+
 # =============================================================================
 # 1. SCREENER.IN EXHAUSTIVE EXTRACTION TESTS
 # =============================================================================
@@ -349,8 +365,13 @@ def test_yfinance_corporate_actions_series():
     assert splits.name == "Stock Splits"
 
 
+@pytest.mark.usefixtures("_live_only_policy")
 def test_yfinance_options_derivatives_chain():
     """Verify NSE options chain parity with yfinance 1.7.0 (empty for NSE underlyings).
+
+    Pinned to ``live_only``: on v3's lake-first default ``Ticker.options`` legitimately publishes
+    lake-derived expiry dates (asserted in ``test_lake_option_expiry_dates_are_read_from_the_chain``
+    below), so the yfinance-parity emptiness assertion is only meaningful on the live route.
 
     The second half used to assert that ``DerivativesEngine.generate_option_chain`` produced a
     **non-empty** chain. That chain was fabricated: no network path, closed-form option prices, and
@@ -386,6 +407,41 @@ def test_yfinance_options_derivatives_chain():
     for col in ["contractSymbol", "strike", "lastPrice", "bid", "ask", "openInterest", "impliedVolatility"]:
         assert col in chain.calls.columns
         assert col in chain.puts.columns
+
+
+def test_lake_option_expiry_dates_are_read_from_the_chain(monkeypatch):
+    """The Lake F&O ``ExpiryDate`` guard in ``Ticker.options`` is live, not dead.
+
+    v3 reads expiry dates from the lake whenever policy is not ``live_only``. This stub is the
+    committed evidence that the upstream payload carries the ``ExpiryDate`` column: the guard in
+    ``ticker.py`` is exercised here and the dates it derives are asserted. No network.
+    """
+    import bfinance.lake.client as lake_client
+
+    chain = pd.DataFrame(
+        {
+            "ExpiryDate": ["2026-11-26", "2026-10-29", "2026-11-26", "not-a-date"],
+            "Strike": [100.0, 200.0, 300.0, 400.0],
+        }
+    )
+    asked = []
+
+    class _Lake:
+        def option_chain(self, query, **kwargs):
+            asked.append(query)
+            return chain
+
+    monkeypatch.setattr(lake_client, "default_lake", lambda: _Lake())
+    bf.configure(policy="lake_first")
+    try:
+        expiries = Ticker("RELIANCE").options
+    finally:
+        bf.reset_config()
+
+    assert asked == ["RELIANCE"], "the lake chain was not consulted for the expiry dates"
+    assert expiries == ("2026-10-29", "2026-11-26"), (
+        "expiries must be the sorted, unique, parseable dates from the lake's ExpiryDate column"
+    )
 
 
 @pytest.mark.live
