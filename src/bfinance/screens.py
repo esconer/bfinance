@@ -125,6 +125,8 @@ class Screen:
                     ticker = Ticker(sym)
                 if hasattr(ticker, "_ensure_profile") and getattr(ticker, "_info", None) is None:
                     profile = ticker._ensure_profile()
+                    if getattr(ticker, "_profile_degraded", False):
+                        continue
                     ticker._info = QuoteEngine.build_info_dict(
                         profile,
                         latest_price=profile.ratios.current_price,

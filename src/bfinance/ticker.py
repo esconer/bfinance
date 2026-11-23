@@ -1093,6 +1093,7 @@ class Ticker:
                     # price basis does not depend on member ordering. `requires=` selects the
                     # as-traded frame; without it this call defaults to auto_adjust=True.
                     hist = self.history(period="1y", requires=INFO_HISTORY_COLUMNS)
+                    self._history_for_metadata = hist
                 if (not latest_p or latest_p <= 0) and not hist.empty and "Close" in hist.columns:
                     latest_p = float(hist["Close"].iloc[-1])
             except (BFinanceError, RuntimeError) as e:
@@ -1127,13 +1128,15 @@ class Ticker:
         if self._info is None or self._profile_degraded:
             profile = self._ensure_profile()
             latest_p = profile.ratios.current_price
-            hist = None
+            hist = self._history_for_metadata
             try:
                 # A NARROW request, and the narrowness is the point: build_info_dict reads Close and
                 # Volume off this frame and nothing else, so asking for Open/High/Low as well buys
                 # a corporate-actions round trip and a two-factor adjustment that are then read for
                 # two columns out of five. See INFO_HISTORY_COLUMNS for what was measured.
-                hist = self.history(period="1y", requires=INFO_HISTORY_COLUMNS)
+                if hist is None:
+                    hist = self.history(period="1y", requires=INFO_HISTORY_COLUMNS)
+                    self._history_for_metadata = hist
                 if (not latest_p or latest_p <= 0) and not hist.empty and "Close" in hist.columns:
                     latest_p = float(hist["Close"].iloc[-1])
             except (BFinanceError, RuntimeError) as e:
@@ -1146,7 +1149,6 @@ class Ticker:
                     "previous close and history-derived fields in info (history failed)", str(e)
                 )
                 hist = None
-            self._history_for_metadata = hist
             self._info = QuoteEngine.build_info_dict(profile, latest_price=latest_p, history=hist)
         return self._info
 
@@ -1777,7 +1779,17 @@ class Ticker:
 
     @property
     def options(self) -> Tuple[str, ...]:
-        """F&O expiry dates gated on real membership; () for non-F&O (yfinance 1.7.0)."""
+        """F&O expiry dates from configured Lake F&O (when available), else () (yfinance 1.7.0)."""
+        from bfinance.config import get_config
+        if get_config().policy != "live_only":
+            try:
+                from bfinance.lake.client import default_lake
+                chain = default_lake().option_chain(self.symbol)
+                if not chain.empty and "ExpiryDate" in chain.columns:
+                    exps = pd.to_datetime(chain["ExpiryDate"], errors="coerce").dropna().dt.strftime("%Y-%m-%d").unique()
+                    return tuple(sorted(exps.tolist()))
+            except Exception:
+                pass
         return DerivativesEngine.resolve_options(self.ticker)
 
     def option_chain(self, date: Optional[str] = None) -> OptionChain:
