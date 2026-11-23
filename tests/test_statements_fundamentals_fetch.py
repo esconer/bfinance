@@ -48,6 +48,19 @@ from bfinance.statements.fundamentals_fetch import (
     fundamentals_index,
     parse_fundamentals_sitemap,
 )
+from bfinance.utils import pacing as _pacing
+
+# Captured before any autouse fixture stubs the seam, so the two dedicated pacing tests below can
+# restore the real shared pacer and still exercise the compliance floor. T-08 routes
+# ff._throttle_pacing through bfinance.utils.pacing.pace_host_async, which sleeps on the asyncio
+# loop clock; the frozen-clock TTL tests must never reach that sleep.
+_REAL_PACE_HOST_ASYNC = _pacing.pace_host_async
+
+
+async def _async_noop(*_args, **_kwargs):
+    """Stand-in for the shared pacer: these tests pin transport/TTL behaviour, not wall-clock."""
+    return None
+
 
 # Verbatim shapes taken from the live captures, with the NTPC token replaced by a placeholder the
 # fakes substitute. Every element here exists on the pages actually served.
@@ -203,11 +216,20 @@ def _reset_index():
 
 
 @pytest.fixture(autouse=True)
-def _no_pacing():
-    """Pacing is asserted by its own tests; everywhere else it would only add a second per call."""
+def _no_pacing(monkeypatch):
+    """Pacing is asserted by its own tests; everywhere else it would only add a second per call.
+
+    The TTL tests freeze ``time.monotonic`` globally (``ff.time`` *is* the ``time`` module), which
+    also freezes asyncio's loop clock. A real ``pace_host_async`` would then await a ~1 s
+    ``asyncio.sleep`` that never resolves. Stub that seam so no test here spends a pacing second;
+    the two tests that actually assert pacing restore the real function explicitly.
+    """
     previous = ff._GLOBAL_LAST_REQUEST_TIME
-    ff._GLOBAL_LAST_REQUEST_TIME = 0.0
+    ff._GLOBAL_LAST_REQUEST_TIME = 0.0  # still the seam on the pre-T-08 local pacer
+    _pacing.reset_pacing()  # and clear the shared pacer's process-wide slots
+    monkeypatch.setattr(_pacing, "pace_host_async", _async_noop)
     yield
+    _pacing.reset_pacing()
     ff._GLOBAL_LAST_REQUEST_TIME = previous
 
 
@@ -882,7 +904,12 @@ def test_a_second_immediate_request_is_delayed(monkeypatch):
     real_sleep = asyncio.sleep  # captured before the patch, or the lambda calls itself
     monkeypatch.setattr(ff.time, "monotonic", lambda: 1000.0)
     monkeypatch.setattr(ff.asyncio, "sleep", lambda s: slept.append(s) or real_sleep(0))
-    ff._GLOBAL_LAST_REQUEST_TIME = 1000.0  # a request just fired
+    # The autouse fixture stubs the shared pacer; undo that here so this test still measures a real
+    # delay. Prime the host's slot as if a request had just fired at t=1000 under the 1000 ms floor.
+    monkeypatch.setattr(_pacing, "pace_host_async", _REAL_PACE_HOST_ASYNC)
+    _pacing.reset_pacing()
+    _pacing._NEXT_ALLOWED[_pacing.host_key(ff.BASE_URL)] = 1000.0 + MIN_REQUEST_INTERVAL_MS / 1000.0
+    ff._GLOBAL_LAST_REQUEST_TIME = 1000.0  # a request just fired (pre-T-08 local pacer)
 
     asyncio.run(ff._throttle_pacing(MIN_REQUEST_INTERVAL_MS))
     assert slept, "the second request was not delayed"
@@ -893,7 +920,11 @@ def test_zero_disables_pacing(monkeypatch):
     import asyncio
 
     slept = []
-    monkeypatch.setattr(ff.asyncio, "sleep", lambda s: slept.append(s) or asyncio.sleep(0))
+    real_sleep = asyncio.sleep
+    monkeypatch.setattr(ff.asyncio, "sleep", lambda s: slept.append(s) or real_sleep(0))
+    # Restore the real shared pacer so a zero interval is exercised, not merely stubbed away.
+    monkeypatch.setattr(_pacing, "pace_host_async", _REAL_PACE_HOST_ASYNC)
+    _pacing.reset_pacing()
     ff._GLOBAL_LAST_REQUEST_TIME = ff.time.monotonic()
     asyncio.run(ff._throttle_pacing(0.0))
     assert slept == []
