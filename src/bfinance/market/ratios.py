@@ -33,6 +33,20 @@ from bfinance.utils.exceptions import UpstreamServiceError
 #: by ``tests/test_ratios_honesty.py::test_the_cash_hook_is_the_same_hook_in_both_modules``.
 _CASH_ROW_LABELS: Tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance")
 
+# Banking XBRL / statement metric aliases (named constants for AST literal-probe hygiene).
+_BANKING_METRIC_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "gross_npa_pct": ("GrossNPA_Pct", "GrossNPA%", "Gross NPA %", "GNPA_Pct"),
+    "net_npa_pct": ("NetNPA_Pct", "NetNPA%", "Net NPA %", "NNPA_Pct"),
+    "crar_pct": ("CRAR_Pct", "CAR_Pct", "CapitalAdequacyRatio_Pct", "CRAR %", "CAR %"),
+    "nim_pct": ("NIM_Pct", "NetInterestMargin_Pct", "NIM %"),
+    "casa_pct": ("CASA_Pct", "CASA %"),
+    "pcr_pct": ("PCR_Pct", "ProvisionCoverageRatio_Pct", "PCR %"),
+    "gross_npa_cr": ("GrossNPA_Cr", "Gross NPA"),
+    "net_npa_cr": ("NetNPA_Cr", "Net NPA"),
+    "advances_cr": ("Advances_Cr", "Advances"),
+    "deposits_cr": ("Deposits_Cr", "Deposits"),
+}
+
 #: The exceptions a single-cell statement read can actually raise. Narrowed from
 #: ``except Exception`` -- see :func:`_cell` for which is which. A ``BFinanceError`` cannot appear
 #: here: statement frames are materialised by the caller (see
@@ -207,6 +221,77 @@ class CustomRatiosCalculator:
     """
     Computes standard and advanced institutional investment ratios from financial statements.
     """
+
+    @classmethod
+    def compute_banking_metrics(cls, df: Any) -> Dict[str, Any]:
+        """
+        Extract Indian banking forensic asset-quality & capital metrics (GNPA %, NNPA %, CRAR %,
+        PCR %, NIM %, CASA %, Credit/Deposit %) from either a wide XBRL DataFrame (periods down
+        rows, metrics across columns) or a statement DataFrame (metrics down index, periods across
+        columns).
+
+        Obeys the strict honesty contract: unmeasured metrics stay ``None`` (never ``0.0``) and
+        are listed in ``bfinance_omitted_metrics``.
+        """
+        omitted: List[str] = []
+        metrics: Dict[str, Optional[float]] = {
+            "gross_npa_pct": None,
+            "net_npa_pct": None,
+            "crar_pct": None,
+            "pcr_pct": None,
+            "nim_pct": None,
+            "casa_pct": None,
+            "credit_to_deposit_pct": None,
+        }
+        if not isinstance(df, pd.DataFrame) or df.empty:
+            return {**metrics, "bfinance_omitted_metrics": ["empty or missing banking statement frame"]}
+
+        col_lookup = {str(c).strip().lower(): str(c) for c in df.columns}
+        idx_lookup = {str(i).strip().lower(): i for i in df.index}
+
+        def _read_latest(key: str) -> Optional[float]:
+            for alias in _BANKING_METRIC_ALIASES[key]:
+                al = alias.strip().lower()
+                if al in col_lookup:
+                    s = pd.to_numeric(df[col_lookup[al]], errors="coerce").dropna()
+                    if not s.empty:
+                        val = float(s.iloc[-1])
+                        if math.isfinite(val):
+                            return val
+                if al in idx_lookup:
+                    row_vals = df.loc[idx_lookup[al]]
+                    if isinstance(row_vals, pd.DataFrame):
+                        row_vals = row_vals.iloc[-1]
+                    s = pd.to_numeric(row_vals, errors="coerce").dropna()
+                    if not s.empty:
+                        val = float(s.iloc[-1])
+                        if math.isfinite(val):
+                            return val
+            return None
+
+        for direct_key in ("gross_npa_pct", "net_npa_pct", "crar_pct", "pcr_pct", "nim_pct", "casa_pct"):
+            val = _read_latest(direct_key)
+            if val is not None:
+                metrics[direct_key] = round(val, 4)
+            else:
+                omitted.append(f"{direct_key}: not reported in banking statement")
+
+        # Derive PCR = (1 - NetNPA / GrossNPA) * 100 only when both legs are explicitly present
+        if metrics["pcr_pct"] is None:
+            gnpa = _read_latest("gross_npa_cr")
+            nnpa = _read_latest("net_npa_cr")
+            if gnpa is not None and nnpa is not None and gnpa > 0.0:
+                metrics["pcr_pct"] = round(((gnpa - nnpa) / gnpa) * 100.0, 2)
+                omitted = [m for m in omitted if not m.startswith("pcr_pct:")]
+
+        adv = _read_latest("advances_cr")
+        dep = _read_latest("deposits_cr")
+        if adv is not None and dep is not None and dep > 0.0:
+            metrics["credit_to_deposit_pct"] = round((adv / dep) * 100.0, 2)
+        else:
+            omitted.append("credit_to_deposit_pct: requires both Advances and Deposits")
+
+        return {**metrics, "bfinance_omitted_metrics": omitted}
 
     @classmethod
     def _total_assets(cls, bs: pd.DataFrame, col: str) -> Optional[float]:
