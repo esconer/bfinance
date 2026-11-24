@@ -9,6 +9,7 @@ Live tests are marked @pytest.mark.live and capped at RELIANCE.NS 5d.
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.market.ohlcv as ohlcv_mod
 from bfinance.market.corporate import ACTIONS_SOURCE_NSE, CorporateActionsEngine
 from bfinance.market.ohlcv import OHLCVEngine
@@ -16,6 +17,23 @@ from bfinance.models.company import CompanyProfile
 from bfinance.models.statements import FinancialStatement
 
 from conftest import StubCorporateActionsClient
+
+
+@pytest.fixture(autouse=True)
+def _live_only_policy():
+    """The bhavcopy-path tests here stub ``bhavcopy_range`` directly, so force the live route.
+
+    v3 defaults to lake-first, which answers a long-span history call (and then falls through to
+    live ``upstox-ohlc``) before the stubbed bhavcopy reader is reached. Pin ``policy='live_only'``
+    for every test in this module and restore the environment default afterwards so a
+    lake-expecting test in another module is unaffected. The same pattern is used by
+    ``tests/test_nse_bhavcopy_wiring.py``.
+    """
+    bfinance.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bfinance.reset_config()
 
 
 def _synthetic_chart_frame():

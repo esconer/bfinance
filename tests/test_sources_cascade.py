@@ -1447,17 +1447,23 @@ class TestPublicSurface:
         statements package's own four measured refusals, which are better than anything this layer
         could paraphrase. v3 adds ``lake-primary`` alongside it: a separate capability of the local
         lake that also publishes statements, not a second vendor of the statements sub-cascade.
+        ``lake-primary`` is declared at priority 0, so it precedes the sub-cascade in try-order.
         """
         rows = DEFAULT.specs_for("statements")
-        assert [s.name for s in rows] == [STATEMENTS_PROVIDER, "lake-primary"]
-        assert rows[0].module == "bfinance.statements"
-        assert rows[0].bases == (Basis.CONSOLIDATED, Basis.STANDALONE)
+        assert [s.name for s in rows] == ["lake-primary", STATEMENTS_PROVIDER]
+        # The sub-cascade itself is still exactly one row, with its own basis contract. Look it up
+        # by name rather than by position: the lake row now comes first in the declared order.
+        cascade_rows = [s for s in rows if s.name == STATEMENTS_PROVIDER]
+        assert len(cascade_rows) == 1
+        cascade = cascade_rows[0]
+        assert cascade.module == "bfinance.statements"
+        assert cascade.bases == (Basis.CONSOLIDATED, Basis.STANDALONE)
         # It is on the accounting axis, so a price-basis request skips it rather than being served
         # a balance sheet.
-        assert rows[0].bases[0].axis is BasisAxis.ACCOUNTING
+        assert cascade.bases[0].axis is BasisAxis.ACCOUNTING
         # And no row beyond the sub-cascade and the lake claims the statements capability.
         owners = [s.name for s in DEFAULT.all_specs() if "statements" in s.capabilities]
-        assert owners == [STATEMENTS_PROVIDER, "lake-primary"]
+        assert owners == ["lake-primary", STATEMENTS_PROVIDER]
 
     def test_the_registry_is_rebuildable_and_its_rows_are_immutable(self):
         """A fresh table, and rows nobody can edit in place.
