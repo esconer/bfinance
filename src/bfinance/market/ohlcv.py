@@ -3067,6 +3067,18 @@ class OHLCVEngine:
                     "%s: fast live OHLC fallback failed for %d-day span (%s); clamping/falling back to bhavcopy.",
                     symbol, span_days, fb_exc,
                 )
+                clamped_start = end_ts - pd.Timedelta(days=cfg.max_live_bhavcopy_days)
+                bars, state, win = await self._fetch_bhavcopy_bars(
+                    symbol, clean_symbol, clamped_start, end, cfg.max_live_bhavcopy_days, raise_errors, mirror
+                )
+                win = {
+                    "truncated": True,
+                    "detail": (
+                        f"live bhavcopy fallback clamped from {start_ts.date()} to {clamped_start.date()} "
+                        f"(max_live_bhavcopy_days={cfg.max_live_bhavcopy_days}) after fast sources failed."
+                    ),
+                }
+                return bars, state, self._direct_price_source_record("bhavcopy", router_present=False), win
         bars, state, win = await self._fetch_bhavcopy_bars(symbol, clean_symbol, start, end, days, raise_errors, mirror)
         return bars, state, self._direct_price_source_record("bhavcopy", router_present=False), win
 
