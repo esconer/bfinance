@@ -223,20 +223,34 @@ class LakeClient:
         self._bse_actions: Optional[pd.DataFrame] = None
         self._raw_cache: OrderedDict[Tuple[str, str, int, int], pd.DataFrame] = OrderedDict()
 
-        # Remote pack state
-        self._http = httpx.Client(
-            headers={"User-Agent": "bfinance/0.3.0"},
-            follow_redirects=False,
-            timeout=httpx.Timeout(connect=5.0, read=timeout, write=10.0, pool=5.0),
-            limits=httpx.Limits(max_keepalive_connections=12, max_connections=20),
-        )
+        # Remote pack state (HTTP pool created lazily so local-only reads allocate no sockets)
+        self._http_client: Optional[httpx.Client] = None
         self._cdn_urls: Dict[str, Tuple[float, str]] = {}
         self._remote_index: Dict[str, Optional[dict]] = {}
         self._remote_dossiers: Dict[str, Dict[str, pd.DataFrame]] = {}
 
     @property
+    def _http(self) -> httpx.Client:
+        with self._lock:
+            if self._http_client is None or self._http_client.is_closed:
+                self._http_client = httpx.Client(
+                    headers={"User-Agent": "bfinance/0.3.0"},
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(connect=5.0, read=self.timeout, write=10.0, pool=5.0),
+                    limits=httpx.Limits(max_keepalive_connections=12, max_connections=20),
+                )
+            return self._http_client
+
+    @property
     def has_local(self) -> bool:
         return bool(self.lake_dir and self.lake_dir.exists() and any(self.lake_dir.rglob("*.parquet")))
+
+    @property
+    def has_actions_archive(self) -> bool:
+        return bool(
+            self.lake_dir
+            and (self.lake_dir / "actions" / "nse_corporate_actions.parquet").exists()
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -246,10 +260,13 @@ class LakeClient:
                 except Exception:
                     pass
                 self._duck = None
-        try:
-            self._http.close()
-        except Exception:
-            pass
+            http = self._http_client
+            self._http_client = None
+        if http is not None:
+            try:
+                http.close()
+            except Exception:
+                pass
 
     def reload(self) -> None:
         """Invalidate in-memory caches and rebuild DuckDB views after a local sync."""
@@ -721,7 +738,18 @@ class LakeClient:
             else:
                 eff = pe_dt + pd.Timedelta(days=45)
             df = df[eff <= as_of_dt].copy()
-        return df.sort_values("PeriodEnd").reset_index(drop=True) if _C_PERIODEND in df.columns else df
+        if _C_PERIODEND in df.columns:
+            df = df.copy()
+            df["_pe_sort"] = pd.to_datetime(df["PeriodEnd"], format="mixed", dayfirst=True, errors="coerce")
+            df = df.sort_values("_pe_sort", kind="stable").drop(columns=["_pe_sort"]).reset_index(drop=True)
+        return df
+
+    def option_expiries(self, query: Union[str, int], *, trade_date: Optional[Union[str, date]] = None) -> Tuple[str, ...]:
+        chain = self.option_chain(query, trade_date=trade_date)
+        if chain.empty or _C_EXPIRYDATE not in chain.columns:
+            return ()
+        exps = pd.to_datetime(chain[_C_EXPIRYDATE], errors="coerce").dropna().dt.strftime("%Y-%m-%d").unique()
+        return tuple(sorted(exps.tolist()))
 
     def option_chain(self, query: Union[str, int], *, trade_date: Optional[Union[str, date]] = None, expiry: Optional[Union[str, date]] = None) -> pd.DataFrame:
         ident = self.resolve(query)
