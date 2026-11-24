@@ -8,6 +8,7 @@ Registered under Basis.SPLIT_ADJUSTED — never silently spliced onto as-traded 
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import date, datetime
 from typing import Any, List, Optional, Tuple, Union
@@ -40,7 +41,7 @@ def _coerce_date(value: Union[str, date, datetime, pd.Timestamp]) -> date:
     return pd.Timestamp(value).date()
 
 
-def _resolve_isin(symbol: str, explicit_isin: Optional[str] = None) -> str:
+async def _resolve_isin_async(symbol: str, explicit_isin: Optional[str] = None) -> str:
     if explicit_isin and str(explicit_isin).strip().upper().startswith(("INE", "INF")):
         return str(explicit_isin).strip().upper()
     clean = str(symbol).strip().upper()
@@ -48,14 +49,14 @@ def _resolve_isin(symbol: str, explicit_isin: Optional[str] = None) -> str:
         return clean
     try:
         from bfinance.lake.client import default_lake
-        ident = default_lake().resolve(clean)
+        ident = await asyncio.to_thread(default_lake().resolve, clean)
         if ident.isin:
             return ident.isin
     except Exception:
         pass
     try:
         from bfinance.nse import corporate_actions as nse_ca
-        events = nse_ca.corporate_actions(clean)
+        events = await nse_ca.corporate_actions_async(clean)
         found = nse_ca.isin_from_actions(events)
         if found:
             return found
@@ -64,6 +65,11 @@ def _resolve_isin(symbol: str, explicit_isin: Optional[str] = None) -> str:
     raise TickerNotFoundError(
         f"Upstox V2 requires an ISIN for {symbol!r}, and none was supplied or resolved."
     )
+
+
+def _resolve_isin(symbol: str, explicit_isin: Optional[str] = None) -> str:
+    """Sync compatibility shim for legacy callers; the async path uses _resolve_isin_async."""
+    return run_async(_resolve_isin_async(symbol, explicit_isin=explicit_isin))
 
 
 class UpstoxClient:
@@ -82,7 +88,7 @@ class UpstoxClient:
         exchange: str = "NSE",
         isin: Optional[str] = None,
     ) -> pd.DataFrame:
-        resolved_isin = _resolve_isin(symbol, explicit_isin=isin)
+        resolved_isin = await _resolve_isin_async(symbol, explicit_isin=isin)
         segment = "BSE_EQ" if exchange.strip().upper() == "BSE" else "NSE_EQ"
         instrument_key = quote(f"{segment}|{resolved_isin}", safe="")
         start_dt = max(_coerce_date(start), date(2008, 1, 1))
