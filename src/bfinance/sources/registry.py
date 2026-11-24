@@ -544,6 +544,23 @@ def build_default() -> Registry:
     """
     registry = Registry()
 
+    # -- Lake Primary (Local synced Parquet OR remote URL .pack) -------------- #
+    registry.register(
+        SourceSpec(
+            name="lake-primary",
+            capabilities=("price_history", "statements"),
+            bases=(Basis.AS_TRADED, Basis.SPLIT_ADJUSTED, Basis.DIVIDEND_ADJUSTED, Basis.CONSOLIDATED),
+            note=(
+                "MIT read-only LakeClient reading local synced Parquet (<5ms) or remote HTTPS "
+                "by_ticker .pack byte-ranges (~120ms) published by bfinance-datalake."
+            ),
+            provides=("Open", "High", "Low", "Close", "Volume"),
+            module="bfinance.lake.client",
+            entry="default_lake",
+            adapter=_BINDINGS["lake"],
+        )
+    )
+
     # -- statements: one row, the sub-cascade underneath -------------------- #
     registry.register(
         SourceSpec(
@@ -562,23 +579,6 @@ def build_default() -> Registry:
             module="bfinance.statements",
             entry="resolve_from_payloads",
             adapter=_BINDINGS["statements"],
-        )
-    )
-
-    # -- Lake Primary (Local synced Parquet OR remote URL .pack) -------------- #
-    registry.register(
-        SourceSpec(
-            name="lake-primary",
-            capabilities=("price_history", "statements"),
-            bases=(Basis.AS_TRADED, Basis.SPLIT_ADJUSTED, Basis.DIVIDEND_ADJUSTED, Basis.CONSOLIDATED),
-            note=(
-                "MIT read-only LakeClient reading local synced Parquet (<5ms) or remote HTTPS "
-                "by_ticker .pack byte-ranges (~120ms) published by bfinance-datalake."
-            ),
-            provides=("Open", "High", "Low", "Close", "Volume"),
-            module="bfinance.lake.client",
-            entry="default_lake",
-            adapter=_BINDINGS["lake"],
         )
     )
 

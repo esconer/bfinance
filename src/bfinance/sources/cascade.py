@@ -284,11 +284,12 @@ def plan(
 
     from bfinance.config import get_config
     policy = get_config().policy
+    _LOCAL_OFFLINE_SOURCES = ("statutory-costs", "universe-recorder")
     if only is None:
         for spec in specs:
             if spec.name in excluded:
                 continue
-            if policy == "lake_only" and not spec.name.startswith("lake-"):
+            if policy == "lake_only" and not (spec.name.startswith("lake-") or spec.name in _LOCAL_OFFLINE_SOURCES):
                 excluded[spec.name] = "excluded by policy='lake_only'"
             elif policy == "live_only" and spec.name.startswith("lake-"):
                 excluded[spec.name] = "excluded by policy='live_only'"

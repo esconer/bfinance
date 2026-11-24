@@ -117,6 +117,8 @@ __all__ = [
     "universe_archive",
     "costs_quote",
     "ownership_read",
+    "lake_read",
+    "upstox_history",
     "ADAPTERS",
     "load_adapter",
 ]

@@ -2005,9 +2005,9 @@ class MutualFundClient:
         frame.attrs.update(freshness)
         return frame
 
-    def coverage(self) -> Dict[str, Any]:
+    def coverage(self, *, url: str = "") -> Dict[str, Any]:
         """Numeric-coverage summary of the live index."""
-        return amfi_workbook_coverage(self.monthly_index())
+        return amfi_workbook_coverage(self.monthly_index(url=url))
 
 
 def _default_mutual_fund_client() -> MutualFundClient:

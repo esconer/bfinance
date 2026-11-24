@@ -1135,10 +1135,11 @@ class CostSchedule:
                 "source": exch_regime.source,
             })
 
+        stamp_rate = STAMP_DUTY_INTRADAY_PCT if resolved.key == INTRADAY_BUY else self.stamp_duty_pct
         for name, rate_value, unit, payer, note in (
             (SEBI_TURNOVER, self.sebi_pct, "percent of turnover",
              "Investor", "SEBI Act 1972 s.15B; capped at Rs. 10 crore per year"),
-            (STAMP_DUTY, self.stamp_duty_pct, "percent of consideration",
+            (STAMP_DUTY, stamp_rate, "percent of consideration",
              "Purchaser" if resolved.stamp_duty_applies else "none",
              "state stamp act; buy side only, on delivery/intraday purchases; no NSE or SEBI "
              "circular publishes it, so it is a state levy sourced outside the exchange feed"),
