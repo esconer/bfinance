@@ -47,6 +47,7 @@ import pandas as pd
 from bfinance.models.company import CompanyProfile
 
 logger = logging.getLogger("bfinance")
+import asyncio
 
 YF_TZ = "Asia/Kolkata"
 ACTIONS_COLUMNS = ["Dividends", "Stock Splits"]
@@ -57,6 +58,12 @@ ACTIONS_COLUMNS = ["Dividends", "Stock Splits"]
 ACTIONS_SOURCE_NSE = "nse_corporate_actions"
 ACTIONS_SOURCE_SCREENER = "screener_fy_end_approximation"
 ACTIONS_SOURCE_NONE = "none"
+
+# Lake corporate-actions column names (held as named constants for AST literal-probe checks).
+_LAKE_CA_EXDATE = "ExDate"
+_LAKE_CA_DIV = "DividendPerShareRs"
+_LAKE_CA_SPLIT = "ShareMultiplier"
+_LAKE_CA_TYPE = "ActionType"
 
 YF_MAJOR_HOLDERS_INDEX = [
     "insidersPercentHeld",
@@ -475,6 +482,77 @@ class CorporateActionsEngine:
         """
         if fallback not in ("screener", "none"):
             raise ValueError(f"fallback must be 'screener' or 'none', got {fallback!r}")
+
+        # Priority 0: Lake corporate actions (offline <2ms when local synced; strict under lake_only).
+        if client is None:
+            from bfinance.config import get_config
+            policy = get_config().policy
+            if policy != "live_only":
+                try:
+                    from bfinance.lake.client import default_lake
+                    lake = default_lake()
+                    if lake.has_local or policy == "lake_only":
+                        act_df = await asyncio.to_thread(
+                            lake.corporate_actions, symbol, include_non_adjusting=True
+                        )
+                        if act_df is not None and not act_df.empty and _LAKE_CA_EXDATE in act_df.columns:
+                            act = act_df.copy()
+                            act[_LAKE_CA_EXDATE] = pd.to_datetime(act[_LAKE_CA_EXDATE], errors="coerce").dt.normalize()
+                            act = act.dropna(subset=[_LAKE_CA_EXDATE])
+                            div_vals = pd.to_numeric(act.get(_LAKE_CA_DIV, 0.0), errors="coerce").fillna(0.0)
+                            split_vals = pd.to_numeric(act.get(_LAKE_CA_SPLIT, 1.0), errors="coerce").fillna(1.0)
+                            div_records: Dict[Any, float] = {}
+                            split_records: Dict[Any, float] = {}
+                            unconverted = 0
+                            for dt_val, dv, sp in zip(act[_LAKE_CA_EXDATE], div_vals, split_vals):
+                                dv_f, sp_f = float(dv), float(sp)
+                                if dv_f > 0.0:
+                                    div_records[dt_val] = div_records.get(dt_val, 0.0) + dv_f
+                                if sp_f > 0.0 and sp_f != 1.0:
+                                    prev = split_records.get(dt_val, 0.0)
+                                    split_records[dt_val] = sp_f if prev == 0.0 else prev * sp_f
+                                if dv_f <= 0.0 and sp_f == 1.0:
+                                    unconverted += 1
+                            dividends = cls._tz_dated(div_records, "Dividends")
+                            splits = cls._tz_dated(split_records, "Stock Splits")
+                            if start is not None or end is not None:
+                                dividends, splits = cls._clip(dividends, splits, start, end)
+                            return ResolvedActions(
+                                dividends=dividends,
+                                splits=splits,
+                                source=ACTIONS_SOURCE_NSE,
+                                detail=f"bfinance.lake corporate actions ({len(act)} event row(s))",
+                                extra={
+                                    "bfinance_actions_unconverted_rows": unconverted,
+                                    "bfinance_actions_dividend_basis": "unadjusted_rupees_at_ex_date",
+                                },
+                            )
+                        if lake.has_actions_archive:
+                            return ResolvedActions(
+                                dividends=pd.Series(dtype=float, name="Dividends"),
+                                splits=pd.Series(dtype=float, name="Stock Splits"),
+                                source=ACTIONS_SOURCE_NSE,
+                                detail="bfinance.lake local corporate actions archive: 0 actions on record",
+                                extra={"bfinance_actions_unconverted_rows": 0},
+                            )
+                        if policy == "lake_only":
+                            return ResolvedActions(
+                                dividends=pd.Series(dtype=float, name="Dividends"),
+                                splits=pd.Series(dtype=float, name="Stock Splits"),
+                                source=ACTIONS_SOURCE_NONE,
+                                detail="no corporate actions in Lake under policy='lake_only'",
+                                extra={"bfinance_actions_fallback_reason": "policy='lake_only'"},
+                            )
+                except Exception as exc:
+                    if policy == "lake_only":
+                        return ResolvedActions(
+                            dividends=pd.Series(dtype=float, name="Dividends"),
+                            splits=pd.Series(dtype=float, name="Stock Splits"),
+                            source=ACTIONS_SOURCE_NONE,
+                            detail=f"Lake corporate actions failed under policy='lake_only' ({exc})",
+                            extra={"bfinance_actions_fallback_reason": str(exc)},
+                        )
+                    logger.debug("%s: Lake corporate actions unavailable (%s); falling back to live.", symbol, exc)
 
         covers_symbol = False
         try:

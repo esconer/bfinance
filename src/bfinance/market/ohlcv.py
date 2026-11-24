@@ -3018,10 +3018,15 @@ class OHLCVEngine:
         policy: str,
     ) -> tuple:
         """Primary v3 path: read raw bars from LakeClient (<5ms local / ~120ms remote), falling back only under lake_first."""
+        from bfinance.config import get_config
         from bfinance.lake.client import default_lake
 
         start_ts = self._window_start(start, days)
-        end_ts = pd.Timestamp(end) if end is not None else pd.Timestamp.now(tz=IST)
+        if end is not None:
+            end_ts = pd.Timestamp(end)
+            end_ts = end_ts.tz_localize(IST) if end_ts.tzinfo is None else end_ts.tz_convert(IST)
+        else:
+            end_ts = pd.Timestamp.now(tz=IST)
         start_iso, end_iso = start_ts.strftime("%Y-%m-%d"), end_ts.strftime("%Y-%m-%d")
         try:
             lake = default_lake()
@@ -3049,6 +3054,19 @@ class OHLCVEngine:
             raise RealOHLCUnavailableError(f"{symbol}: no bars in Lake for {start_iso}..{end_iso} under policy='lake_only'.")
         if requires and set(requires).issubset({"Close", "Volume"}):
             return await self._fetch_cascade_bars(symbol, clean_symbol, start, end, days, ("marketlens-close",), mirror, requires=requires)
+        cfg = get_config()
+        span_days = max(0, (end_ts - start_ts).days)
+        if span_days > cfg.max_live_bhavcopy_days:
+            try:
+                return await self._fetch_cascade_bars(
+                    symbol, clean_symbol, start, end, days,
+                    ("upstox-ohlc", "trendlyne-ohlc"), mirror, requires=requires
+                )
+            except Exception as fb_exc:
+                logger.warning(
+                    "%s: fast live OHLC fallback failed for %d-day span (%s); clamping/falling back to bhavcopy.",
+                    symbol, span_days, fb_exc,
+                )
         bars, state, win = await self._fetch_bhavcopy_bars(symbol, clean_symbol, start, end, days, raise_errors, mirror)
         return bars, state, self._direct_price_source_record("bhavcopy", router_present=False), win
 
