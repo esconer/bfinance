@@ -22,6 +22,48 @@ from bfinance.utils.symbols import normalize_symbol
 
 logger = logging.getLogger(__name__)
 
+_SCREEN_OUT_COLS = [
+    "Symbol", "Name", "Price", "MarketCap_Cr", "PE",
+    "ROCE_%", "ROE_%", "DivYield_%", "BookValue",
+]
+
+# Lake market_screener_latest.parquet column aliases (named constants for AST probe hygiene)
+_LAKE_COL_CANDIDATES: Dict[str, tuple[str, ...]] = {
+    "Symbol": ("Symbol", "symbol"),
+    "Name": ("CompanyName", "Name", "company_name"),
+    "Price": ("Close", "Price", "CMP", "LastPrice"),
+    "MarketCap_Cr": ("MarketCap_Cr", "MarketCapCr", "MarketCap"),
+    "PE": ("PE", "TrailingPE", "StockPE"),
+    "ROCE_%": ("ROCE_Pct", "ROCE", "ROCE_%"),
+    "ROE_%": ("ROE_Pct", "ROE", "ROE_%"),
+    "DivYield_%": ("DivYield_Pct", "DivYield", "DividendYield_Pct", "DivYield_%"),
+    "BookValue": ("BookValuePerShare", "BookValue", "BVPS"),
+    "DE": ("DebtToEquity", "DE", "Debt_Equity"),
+    "SalesCAGR10": ("SalesCAGR_10Y", "SalesGrowth_10Y"),
+    "ProfitCAGR10": ("ProfitCAGR_10Y", "PATCAGR_10Y"),
+    "SalesCAGR5": ("SalesCAGR_5Y", "SalesGrowth_5Y", "SalesCAGR_3Y"),
+    "ProfitCAGR5": ("ProfitCAGR_5Y", "PATCAGR_5Y", "ProfitCAGR_3Y"),
+}
+
+
+def _pick_lake_col(df: pd.DataFrame, key: str) -> Optional[str]:
+    lookup = {str(c).lower(): str(c) for c in df.columns}
+    for cand in _LAKE_COL_CANDIDATES.get(key, ()):
+        hit = lookup.get(cand.lower())
+        if hit is not None:
+            return hit
+    return None
+
+
+def _normalize_lake_screener(df: pd.DataFrame) -> pd.DataFrame:
+    out = pd.DataFrame(index=df.index)
+    for out_col in _SCREEN_OUT_COLS:
+        src = _pick_lake_col(df, out_col)
+        out[out_col] = df[src] if src is not None else None
+    for num_col in ("Price", "MarketCap_Cr", "PE", "ROCE_%", "ROE_%", "DivYield_%", "BookValue"):
+        out[num_col] = pd.to_numeric(out[num_col], errors="coerce")
+    return out
+
 
 def _parse_pct(value: Any) -> Optional[float]:
     """Parse '12.5%'/'12.5' to float; None when missing/unparseable."""
@@ -71,10 +113,18 @@ class Screen:
     Individual stock screener definition with execution engine and filter predicates.
     """
 
-    def __init__(self, name: str, description: str, filter_fn: Callable[[Ticker], bool]):
+    def __init__(
+        self,
+        name: str,
+        description: str,
+        filter_fn: Callable[[Ticker], bool],
+        *,
+        lake_filter_fn: Optional[Callable[[pd.DataFrame], pd.Series]] = None,
+    ):
         self.name = name
         self.description = description
         self.filter_fn = filter_fn
+        self.lake_filter_fn = lake_filter_fn
 
     def __call__(
         self,
@@ -84,6 +134,41 @@ class Screen:
     ) -> pd.DataFrame:
         """Allow calling Screen instance directly: screen(...) as an alias to screen.run(...)."""
         return self.run(universe=universe, max_stocks=max_stocks, show_progress=show_progress)
+
+    def _try_run_lake(
+        self, universe: Optional[List[str]], max_stocks: Optional[int]
+    ) -> Optional[pd.DataFrame]:
+        if self.lake_filter_fn is None:
+            return None
+        from bfinance.config import get_config
+        policy = get_config().policy
+        if policy == "live_only":
+            return None
+        try:
+            from bfinance.lake.client import default_lake
+            lake = default_lake()
+            if not (lake.has_local or policy == "lake_only"):
+                return None
+            raw = lake.screener()
+            if raw is None or raw.empty:
+                return pd.DataFrame(columns=_SCREEN_OUT_COLS) if policy == "lake_only" else None
+            if universe is not None:
+                sym_col = _pick_lake_col(raw, "Symbol")
+                if sym_col is not None:
+                    wanted = {normalize_symbol(s) for s in universe}
+                    raw = raw[raw[sym_col].astype(str).str.strip().str.upper().isin(wanted)]
+            mask = self.lake_filter_fn(raw)
+            filtered = raw.loc[mask.fillna(False)]
+            out = _normalize_lake_screener(filtered)
+            out.sort_values(by="MarketCap_Cr", ascending=False, inplace=True, na_position="last")
+            if max_stocks is not None:
+                out = out.head(max_stocks)
+            out = out.reset_index(drop=True)
+            out.attrs["bfinance_screen_source"] = "bfinance_lake_duckdb"
+            return out
+        except Exception as exc:
+            logger.warning("Screen %s: Lake screener failed (%s); falling back.", self.name, exc)
+            return pd.DataFrame(columns=_SCREEN_OUT_COLS) if policy == "lake_only" else None
 
     def run(
         self,
@@ -99,6 +184,14 @@ class Screen:
         None stays None. See `bfinance.market.quotes.INFO_VALUE_UNITS` for the
         authoritative per-key unit table -- this is a summary, not the contract.
         """
+        lake_res = self._try_run_lake(universe=universe, max_stocks=max_stocks)
+        if lake_res is not None:
+            return lake_res
+        from bfinance.config import get_config
+        if get_config().policy == "lake_only":
+            logger.warning("Screen %s: custom live filter skipped under policy='lake_only'.", self.name)
+            return pd.DataFrame(columns=_SCREEN_OUT_COLS)
+
         symbols = universe or DEFAULT_UNIVERSE
 
         import inspect
@@ -196,10 +289,20 @@ class ScreenerRegistry:
                 return False
             return True
 
+        def _lake_filter(df: pd.DataFrame) -> pd.Series:
+            n = _normalize_lake_screener(df)
+            mask = (n["ROCE_%"] >= 15.0) & (n["ROE_%"] >= 15.0) & (n["MarketCap_Cr"] >= 5000.0)
+            s10 = _pick_lake_col(df, "SalesCAGR10")
+            p10 = _pick_lake_col(df, "ProfitCAGR10")
+            if s10 is not None and p10 is not None:
+                mask &= (pd.to_numeric(df[s10], errors="coerce") > 0) & (pd.to_numeric(df[p10], errors="coerce") > 0)
+            return mask
+
         return Screen(
             name="Coffee Can Portfolio",
             description="Point-in-time ROCE>=15%, ROE>=15%, mcap>=5000Cr; 10Y sales/profit growth>0 required",
             filter_fn=_filter,
+            lake_filter_fn=_lake_filter,
         )
 
     @property
@@ -229,10 +332,19 @@ class ScreenerRegistry:
             except (ValueError, TypeError):
                 return False
 
+        def _lake_filter(df: pd.DataFrame) -> pd.Series:
+            n = _normalize_lake_screener(df)
+            de_col = _pick_lake_col(df, "DE")
+            if de_col is None:
+                return pd.Series(False, index=df.index)
+            de = pd.to_numeric(df[de_col], errors="coerce")
+            return (n["ROCE_%"] >= 20.0) & (n["MarketCap_Cr"] >= 10000.0) & de.notna() & (de <= 0.2)
+
         return Screen(
             name="Debt Free Compounders",
             description="ROCE>=20%, mcap>=10000Cr with D/E<=0.2 (fail-closed)",
             filter_fn=_filter,
+            lake_filter_fn=_lake_filter,
         )
 
     @property
@@ -244,10 +356,15 @@ class ScreenerRegistry:
             roce = r.get("returnOnCapitalEmployed") or 0.0
             return 0 < pe <= 25.0 and roce >= 20.0
 
+        def _lake_filter(df: pd.DataFrame) -> pd.Series:
+            n = _normalize_lake_screener(df)
+            return (n["PE"] > 0) & (n["PE"] <= 25.0) & (n["ROCE_%"] >= 20.0)
+
         return Screen(
             name="Magic Formula (India)",
             description="High Return on Capital combined with attractive P/E valuation",
             filter_fn=_filter,
+            lake_filter_fn=_lake_filter,
         )
 
     @property
@@ -265,10 +382,15 @@ class ScreenerRegistry:
             roce = r.get("returnOnCapitalEmployed") or 0.0
             return dy >= 2.5 and roce >= 12.0
 
+        def _lake_filter(df: pd.DataFrame) -> pd.Series:
+            n = _normalize_lake_screener(df)
+            return (n["DivYield_%"] >= 2.5) & (n["ROCE_%"] >= 12.0)
+
         return Screen(
             name="High Dividend Champions",
             description="Stable cash-generative businesses with high dividend payouts",
             filter_fn=_filter,
+            lake_filter_fn=_lake_filter,
         )
 
     @property
@@ -292,10 +414,23 @@ class ScreenerRegistry:
                     return False
             return True
 
+        def _lake_filter(df: pd.DataFrame) -> pd.Series:
+            n = _normalize_lake_screener(df)
+            mask = (n["PE"] > 0) & (n["PE"] <= 20.0) & (n["ROE_%"] >= 15.0)
+            s5 = _pick_lake_col(df, "SalesCAGR5")
+            p5 = _pick_lake_col(df, "ProfitCAGR5")
+            if s5 is not None or p5 is not None:
+                sv = pd.to_numeric(df[s5], errors="coerce") if s5 is not None else pd.Series(float("nan"), index=df.index)
+                pv = pd.to_numeric(df[p5], errors="coerce") if p5 is not None else pd.Series(float("nan"), index=df.index)
+                has_g = sv.notna() | pv.notna()
+                mask &= (~has_g) | (sv.fillna(-1e9) >= 10.0) | (pv.fillna(-1e9) >= 10.0)
+            return mask
+
         return Screen(
             name="Undervalued Growth",
             description="P/E<=20, ROE>=15% with sales/profit growth>=10% or PEG<=2 when available",
             filter_fn=_filter,
+            lake_filter_fn=_lake_filter,
         )
 
     def custom(self, name: str, filter_fn: Callable[[Ticker], bool], description: str = "") -> Screen:
