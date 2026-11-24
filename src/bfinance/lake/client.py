@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -84,6 +85,7 @@ _FACTOR_MKT_INDEX = "NIFTY 500"
 _FACTOR_RF_INDEX = "NIFTY 1D RATE INDEX"
 _FACTOR_VIX_INDEX = "INDIA VIX"
 _FACTOR_SMALL_INDEX = "NIFTY SMALLCAP 250"
+_FACTOR_MID_INDEX = "NIFTY MIDCAP 150"
 _FACTOR_LARGE_INDEX = "NIFTY 50"
 _FACTOR_SECTORS: Dict[str, str] = {
     "SEC_BANK": "NIFTY BANK",
@@ -115,9 +117,12 @@ _XBRL_FIELD_MAP: Dict[str, Tuple[str, str, bool]] = {
     "Tax_Cr": ("income", "Tax Provision", True),
     "PAT_Cr": ("income", "Net Income", True),
     "NetProfit_Cr": ("income", "Net Income", True),
+    "DilutedEPS_Rs": ("income", "Diluted EPS", False),
+    "BasicEPS_Rs": ("income", "Basic EPS", False),
     "DilutedEPS": ("income", "Diluted EPS", False),
     "BasicEPS": ("income", "Basic EPS", False),
     "EPS": ("income", "Diluted EPS", False),
+    "OperatingProfitPreProvision_Cr": ("income", "Operating Income", True),
     # Balance sheet
     "EquityCapital_Cr": ("balance_sheet", "Common Stock", True),
     "ShareCapital_Cr": ("balance_sheet", "Common Stock", True),
@@ -126,15 +131,24 @@ _XBRL_FIELD_MAP: Dict[str, Tuple[str, str, bool]] = {
     "TotalBorrowings_Cr": ("balance_sheet", "Total Debt", True),
     "Borrowings_Cr": ("balance_sheet", "Total Debt", True),
     "TotalLiabilities_Cr": ("balance_sheet", "Total Liabilities", True),
+    "TotalLiabilitiesAndEquity_Cr": ("balance_sheet", "Total Liabilities And Equity", True),
     "FixedAssets_Cr": ("balance_sheet", "Net PPE", True),
     "CWIP_Cr": ("balance_sheet", "Capital Work In Progress", True),
     "Investments_Cr": ("balance_sheet", "Investments And Advances", True),
+    "NonCurrentInvestments_Cr": ("balance_sheet", "Investments And Advances", True),
+    "CurrentInvestments_Cr": ("balance_sheet", "Other Short Term Investments", True),
     "TotalCashAndBank_Cr": ("balance_sheet", "Cash And Cash Equivalents", True),
     "CashAndBank_Cr": ("balance_sheet", "Cash And Cash Equivalents", True),
+    "CashAndEquivalents_Cr": ("balance_sheet", "Cash And Cash Equivalents", True),
     "CurrentAssets_Cr": ("balance_sheet", "Current Assets", True),
     "CurrentLiabilities_Cr": ("balance_sheet", "Current Liabilities", True),
+    "NonCurrentAssets_Cr": ("balance_sheet", "Total Non Current Assets", True),
+    "NonCurrentLiabilities_Cr": ("balance_sheet", "Total Non Current Liabilities", True),
     "TotalAssets_Cr": ("balance_sheet", "Total Assets", True),
     # Cash flow
+    "OperatingCashFlow_Cr": ("cash_flow", "Operating Cash Flow", True),
+    "InvestingCashFlow_Cr": ("cash_flow", "Investing Cash Flow", True),
+    "FinancingCashFlow_Cr": ("cash_flow", "Financing Cash Flow", True),
     "CFO_Cr": ("cash_flow", "Operating Cash Flow", True),
     "CFI_Cr": ("cash_flow", "Investing Cash Flow", True),
     "CFF_Cr": ("cash_flow", "Financing Cash Flow", True),
@@ -273,6 +287,33 @@ def _apply_adjustments(
         step = np.ones(len(out) - 1, dtype=float)
         valid = (eff_divs > 0.0) & (prev_close > 0.0) & (eff_divs < prev_close)
         step[valid] = 1.0 - (eff_divs[valid] / prev_close[valid])
+        # Mirror the producer adjuster: a demerger / special pre-open PrevClose
+        # step-down (e.g. ITC 2025-01-06) is a genuine total-return adjustment
+        # even though it carries no dividend or split row. `split_adjusted`
+        # remains pure splits/bonuses because only div_step is touched here.
+        if _C_PREVCLOSE in out.columns:
+            prev_c_col = pd.to_numeric(out[_C_PREVCLOSE], errors="coerce").to_numpy(dtype=float)[1:]
+            days_diff = out["Date"].diff().dt.days.to_numpy()[1:]
+            series_col = _first_col(out, ("Series",))
+            if series_col is not None:
+                s_arr = out[series_col].astype(str).str.strip().to_numpy()
+                same_series = s_arr[1:] == s_arr[:-1]
+            else:
+                same_series = np.ones(len(out) - 1, dtype=bool)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                ratio = np.where(prev_close > 0.0, prev_c_col / prev_close, 1.0)
+            unexplained_gap = (
+                (split_mult[1:] == 1.0)
+                & (div_arr[1:] == 0.0)
+                & (prev_c_col > 0.0)
+                & (prev_close > 0.0)
+                & (days_diff <= 7)
+                & same_series
+                & (ratio > 0.10)
+                & (ratio < 0.985)
+            )
+            if unexplained_gap.any():
+                step[unexplained_gap] *= ratio[unexplained_gap]
         div_step[:-1] = np.cumprod(step[::-1])[::-1]
 
     out["Adj Close"] = np.round(close_arr * cum_split * div_step, 4)
@@ -294,6 +335,19 @@ def _apply_adjustments(
     return out
 
 
+_UNSAFE_SQL_FILTER_RE = re.compile(
+    r"(;|--|\b(attach|copy|create|delete|drop|export|import|insert|install|load|pragma|update)\b|/\*)",
+    re.IGNORECASE,
+)
+
+
+def _validate_sql_filter(sql_filter: str) -> str:
+    """Reject stacked statements, comments and DDL/DML in a screener predicate."""
+    if _UNSAFE_SQL_FILTER_RE.search(sql_filter):
+        raise ValueError(f"Unsafe SQL predicate rejected: {sql_filter!r}")
+    return sql_filter
+
+
 class LakeClient:
     """Thread-safe local Parquet + remote `.pack` reader for the bfinance-datalake contract."""
 
@@ -312,7 +366,7 @@ class LakeClient:
         self.token = token if token is not None else cfg.token
         self.timeout = timeout
 
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._duck: Any = None
         self._crosswalk_loaded = False
         self._by_symbol: Dict[str, LakeIdentity] = {}
@@ -548,65 +602,69 @@ class LakeClient:
     # ------------------------------------------------------------ Remote `.pack` Byte-Range
 
     def _resolve_cdn_url(self, asset_name: str) -> str:
-        if not self.lake_url:
-            return ""
-        gh_url = f"{self.lake_url}/{asset_name}"
-        now = time.monotonic()
-        cached = self._cdn_urls.get(gh_url)
-        if cached and (now - cached[0]) < 600.0:
-            return cached[1]
-        headers = {"Range": "bytes=0-0"}
-        if self.token and "github.com" in gh_url:
-            headers["Authorization"] = f"Bearer {self.token}"
-        try:
-            resp = self._http.get(gh_url, headers=headers, follow_redirects=False)
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = resp.headers.get("Location") or resp.headers.get("location")
-                if loc:
-                    self._cdn_urls[gh_url] = (now, loc)
-                    return loc
-            if resp.status_code == 404:
-                self._cdn_urls[gh_url] = (now, "")
+        with self._lock:
+            if not self.lake_url:
                 return ""
-        except Exception:
-            pass
-        return gh_url
-
-    def _load_remote_index(self, exchange: str = "nse") -> Optional[dict]:
-        exch = exchange.lower()
-        if exch in self._remote_index:
-            return self._remote_index[exch]
-        if not self.lake_url:
-            return None
-        cache_dir = Path(tempfile.gettempdir()) / "bfinance_lake_remote_cache"
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        url_hash = hashlib.sha256(self.lake_url.encode("utf-8")).hexdigest()[:12]
-        local_idx = cache_dir / f"{url_hash}_by_ticker__{exch}_index.json"
-        if local_idx.exists() and (time.time() - local_idx.stat().st_mtime) < 3600:
+            gh_url = f"{self.lake_url}/{asset_name}"
+            now = time.monotonic()
+            cached = self._cdn_urls.get(gh_url)
+            if cached and (now - cached[0]) < 600.0:
+                return cached[1]
+            headers = {"Range": "bytes=0-0"}
+            # Authorization is scoped to the original GitHub URL only: a signed CDN
+            # redirect target is returned verbatim, never re-sent with our token.
+            if self.token and "github.com" in gh_url:
+                headers["Authorization"] = f"Bearer {self.token}"
             try:
-                data = json.loads(local_idx.read_text(encoding="utf-8"))
-                self._remote_index[exch] = data
-                return data
+                resp = self._http.get(gh_url, headers=headers, follow_redirects=False)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("Location") or resp.headers.get("location")
+                    if loc:
+                        self._cdn_urls[gh_url] = (now, loc)
+                        return loc
+                if resp.status_code == 404:
+                    self._cdn_urls[gh_url] = (now, "")
+                    return ""
             except Exception:
                 pass
-        cdn = self._resolve_cdn_url(f"by_ticker__{exch}_index.json")
-        if not cdn:
-            self._remote_index[exch] = None
-            return None
-        try:
-            r = self._http.get(cdn, follow_redirects=True)
-            if r.status_code == 200:
-                data = r.json()
-                self._remote_index[exch] = data
+            return gh_url
+
+    def _load_remote_index(self, exchange: str = "nse") -> Optional[dict]:
+        with self._lock:
+            exch = exchange.lower()
+            if exch in self._remote_index:
+                return self._remote_index[exch]
+            if not self.lake_url:
+                return None
+            cache_dir = Path(tempfile.gettempdir()) / "bfinance_lake_remote_cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            url_hash = hashlib.sha256(self.lake_url.encode("utf-8")).hexdigest()[:12]
+            local_idx = cache_dir / f"{url_hash}_by_ticker__{exch}_index.json"
+            if local_idx.exists() and (time.time() - local_idx.stat().st_mtime) < 3600:
                 try:
-                    local_idx.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+                    data = json.loads(local_idx.read_text(encoding="utf-8"))
+                    self._remote_index[exch] = data
+                    return data
                 except Exception:
                     pass
-                return data
-        except Exception as exc:
-            logger.debug("Remote lake index fetch failed: %s", exc)
-        self._remote_index[exch] = None
-        return None
+            cdn = self._resolve_cdn_url(f"by_ticker__{exch}_index.json")
+            if not cdn:
+                self._remote_index[exch] = None
+                return None
+            try:
+                r = self._http.get(cdn, follow_redirects=True)
+                if r.status_code == 200:
+                    data = r.json()
+                    self._remote_index[exch] = data
+                    try:
+                        local_idx.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+                    except Exception:
+                        pass
+                    return data
+            except Exception as exc:
+                logger.debug("Remote lake index fetch failed: %s", exc)
+            self._remote_index[exch] = None
+            return None
 
     def _fetch_pack_parquet(self, pack_name: str, offset: int, length: int) -> pd.DataFrame:
         _require_pyarrow()
@@ -644,16 +702,17 @@ class LakeClient:
     # ------------------------------------------------------------ History & Actions
 
     def _load_local_actions(self, exchange: str) -> pd.DataFrame:
-        exch = exchange.upper()
-        if not self.lake_dir:
-            return pd.DataFrame()
-        if exch == "NSE":
-            if self._nse_actions is None:
-                self._nse_actions = self._read_parquet_safe(self.lake_dir / "actions" / "nse_corporate_actions.parquet")
-            return self._nse_actions
-        if self._bse_actions is None:
-            self._bse_actions = self._read_parquet_safe(self.lake_dir / "actions" / "bse_corporate_actions.parquet")
-        return self._bse_actions
+        with self._lock:
+            exch = exchange.upper()
+            if not self.lake_dir:
+                return pd.DataFrame()
+            if exch == "NSE":
+                if self._nse_actions is None:
+                    self._nse_actions = self._read_parquet_safe(self.lake_dir / "actions" / "nse_corporate_actions.parquet")
+                return self._nse_actions
+            if self._bse_actions is None:
+                self._bse_actions = self._read_parquet_safe(self.lake_dir / "actions" / "bse_corporate_actions.parquet")
+            return self._bse_actions
 
     def corporate_actions(
         self,
@@ -820,25 +879,26 @@ class LakeClient:
     # ------------------------------------------------------------ Dossier, Fundamentals, MFs, F&O, SQL
 
     def dossier(self, query: Union[str, int]) -> Dict[str, pd.DataFrame]:
-        ident = self.resolve(query)
-        if ident.symbol in self._remote_dossiers:
-            return self._remote_dossiers[ident.symbol]
-        idx = self._load_remote_index("nse")
-        if not idx:
-            return {}
-        loc = idx.get("tickers", {}).get(ident.symbol, {}).get("dossier")
-        if not loc:
-            return {}
-        cdn = self._resolve_cdn_url("by_ticker__nse_dossier.pack")
-        if not cdn:
-            return {}
-        r = self._http.get(cdn, headers={"Range": f"bytes={loc[0]}-{loc[0] + loc[1] - 1}"}, follow_redirects=True)
-        if r.status_code not in (200, 206):
-            return {}
-        payload = json.loads(zlib.decompress(r.content).decode("utf-8"))
-        res = {k: pd.DataFrame(v) for k, v in payload.items()}
-        self._remote_dossiers[ident.symbol] = res
-        return res
+        with self._lock:
+            ident = self.resolve(query)
+            if ident.symbol in self._remote_dossiers:
+                return self._remote_dossiers[ident.symbol]
+            idx = self._load_remote_index("nse")
+            if not idx:
+                return {}
+            loc = idx.get("tickers", {}).get(ident.symbol, {}).get("dossier")
+            if not loc:
+                return {}
+            cdn = self._resolve_cdn_url("by_ticker__nse_dossier.pack")
+            if not cdn:
+                return {}
+            r = self._http.get(cdn, headers={"Range": f"bytes={loc[0]}-{loc[0] + loc[1] - 1}"}, follow_redirects=True)
+            if r.status_code not in (200, 206):
+                return {}
+            payload = json.loads(zlib.decompress(r.content).decode("utf-8"))
+            res = {k: pd.DataFrame(v) for k, v in payload.items()}
+            self._remote_dossiers[ident.symbol] = res
+            return res
 
     def fundamentals(self, query: Union[str, int], *, period_type: Optional[str] = None, as_of: Optional[Union[str, date]] = None) -> pd.DataFrame:
         ident = self.resolve(query)
@@ -911,7 +971,7 @@ class LakeClient:
         chg_col = _first_col(raw, (_C_CHG, "Chg"))
         pchg_col = _first_col(raw, (_C_PCHG, "PctChg"))
         contract_col = _first_col(raw, (_C_CONTRACT, "FinInstrmNm"))
-        und_col = _first_col(raw, ("Underlying", "UndrlygPric", "Spot"))
+        und_col = _first_col(raw, ("UnderlyingPrice", "Underlying", "UndrlygPric", "Spot"))
 
         ident = self.resolve(query)
         exp_str = pd.Timestamp(exp_arg).strftime("%Y%m%d")
@@ -1034,18 +1094,30 @@ class LakeClient:
             if df.empty:
                 continue
             idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name", "IndexKey"))
+            idx_sym_col = _first_col(df, ("IndexSymbol",))
             sym_col = _first_col(df, (_C_SYMBOL, _C_SYMBOL_L, "Ticker"))
-            if idx_col is None or sym_col is None:
+            if (idx_col is None and idx_sym_col is None) or sym_col is None:
                 continue
-            sub = df[df[idx_col].astype(str).str.strip().str.upper() == wanted]
+            mask = pd.Series(False, index=df.index)
+            if idx_col is not None:
+                mask = mask | (df[idx_col].astype(str).str.strip().str.upper() == wanted)
+            if idx_sym_col is not None:
+                mask = mask | (df[idx_sym_col].astype(str).str.strip().str.upper() == wanted)
+            sub = df[mask]
             if sub.empty:
                 continue
-            date_col = _first_col(sub, (_C_DATE, _C_ASOF, "EffectiveDate"))
+            date_col = _first_col(sub, (_C_DATE, "SnapshotDate", _C_ASOF, "EffectiveDate"))
             if date_col is not None:
                 dts = pd.to_datetime(sub[date_col], errors="coerce")
                 if dts.notna().any():
                     sub = sub[dts == dts.max()]
-            syms = sorted({str(s).strip().upper() for s in sub[sym_col].dropna() if str(s).strip()})
+            syms = sorted({
+                str(s).strip().upper()
+                for s in sub[sym_col].dropna()
+                if str(s).strip()
+                and not str(s).strip().upper().startswith(("DEBT_BASKET:", "UNDERLYING:"))
+                and str(s).strip().upper() != "INDIA VIX"
+            })
             if syms:
                 return syms
         return []
@@ -1070,22 +1142,106 @@ class LakeClient:
 
         series_map: Dict[str, pd.Series] = {}
         missing: List[str] = []
-        for q in symbols:
-            ident = self.resolve(q)
-            hist = self.history(q, start=start, end=end, exchange=exchange, mode=mode)
-            if hist.empty:
-                missing.append(str(q))
-                continue
-            col = _first_col(hist, (field,))
-            if col is None:
-                missing.append(str(q))
-                continue
-            series_map[ident.symbol] = pd.to_numeric(hist[col], errors="coerce")
+        if self.has_local and self.lake_dir is not None and len(symbols) > 5:
+            # One Parquet scan per year per exchange instead of one history() call
+            # (and one scan per year) per symbol. Actions are loaded once per
+            # exchange and cached by _load_local_actions; adjustment is in memory.
+            e_dt = pd.Timestamp(end).normalize() if end else pd.Timestamp.now().normalize()
+            s_dt = pd.Timestamp(start).normalize() if start else pd.Timestamp("1994-01-01")
+            max_yr = max(e_dt.year, pd.Timestamp.now().year)
+            idents = [self.resolve(q) for q in symbols]
+            alias_to_canon: Dict[str, str] = {}
+            aliases_by_canon: Dict[str, set] = {}
+            canon_exchange: Dict[str, str] = {}
+            for q, ident in zip(symbols, idents):
+                exch = (exchange or ident.primary_exchange).upper()
+                canon_exchange[ident.symbol] = exch
+                buckets = aliases_by_canon.setdefault(ident.symbol, set())
+                for al in tuple(ident.aliases) + (ident.symbol, str(q).strip().upper()):
+                    al_u = str(al).strip().upper()
+                    if al_u and al_u not in ("NAN", "NONE"):
+                        buckets.add(al_u)
+                        alias_to_canon[al_u] = ident.symbol
+                if ident.bse_code:
+                    code = str(ident.bse_code).replace(".0", "").strip().upper()
+                    buckets.add(code)
+                    alias_to_canon[code] = ident.symbol
+
+            by_exchange: Dict[str, List[str]] = {}
+            for sym, exch in canon_exchange.items():
+                by_exchange.setdefault(exch, []).append(sym)
+
+            eq_dir = self.lake_dir / "equities"
+            for exch, syms in by_exchange.items():
+                prefix = "nse_cm_" if exch == "NSE" else "bse_cm_"
+                all_aliases = sorted({a for s in syms for a in aliases_by_canon.get(s, ())})
+                parts_by_symbol: Dict[str, List[pd.DataFrame]] = {s: [] for s in syms}
+                for yr in range(s_dt.year, max_yr + 1):
+                    p = eq_dir / f"{prefix}{yr}.parquet"
+                    if not p.exists():
+                        continue
+                    sub = self._read_parquet_safe(p, filters=[(_C_SYMBOL, "in", all_aliases)])
+                    if sub.empty:
+                        continue
+                    sym_col = _first_col(sub, (_C_SYMBOL, _C_SYMBOL_L, "Ticker", "InstrumentId"))
+                    if sym_col is None:
+                        continue
+                    canon = sub[sym_col].astype(str).str.strip().str.upper().map(alias_to_canon)
+                    for sym, grp in sub.groupby(canon):
+                        if sym in parts_by_symbol:
+                            parts_by_symbol[sym].append(grp)
+                for sym in syms:
+                    parts = parts_by_symbol[sym]
+                    if not parts:
+                        missing.append(sym)
+                        continue
+                    raw = pd.concat(parts, ignore_index=True)
+                    series_col = _first_col(raw, ("Series",))
+                    if exch == "NSE" and series_col is not None:
+                        raw = raw.copy()
+                        raw["_prio"] = raw[series_col].astype(str).str.strip().str.upper().map(
+                            lambda s: _EQUITY_SERIES_PRIO.get(s, 99)
+                        )
+                        raw = (
+                            raw.sort_values(["Date", "_prio"])
+                            .drop_duplicates(subset=["Date"], keep="first")
+                            .drop(columns=["_prio"])
+                        )
+                    raw = raw.sort_values("Date").drop_duplicates(subset=["Date"], keep="last").reset_index(drop=True)
+                    adjusted = _apply_adjustments(raw, self.corporate_actions(sym, exchange=exch), mode=mode)
+                    adjusted["Date"] = pd.to_datetime(adjusted["Date"]).dt.normalize()
+                    adjusted = adjusted[(adjusted["Date"] >= s_dt) & (adjusted["Date"] <= e_dt)]
+                    if adjusted.empty:
+                        missing.append(sym)
+                        continue
+                    col = _first_col(adjusted, (field,))
+                    if col is None:
+                        missing.append(sym)
+                        continue
+                    values = pd.to_numeric(adjusted[col], errors="coerce")
+                    # Match history(): the panel is Date x Symbol, so each series
+                    # must be labelled by Date before concat, never by row position.
+                    values.index = pd.DatetimeIndex(adjusted[_C_DATE], name="Date")
+                    series_map[sym] = values
+        else:
+            for q in symbols:
+                ident = self.resolve(q)
+                hist = self.history(q, start=start, end=end, exchange=exchange, mode=mode)
+                if hist.empty:
+                    missing.append(str(q))
+                    continue
+                col = _first_col(hist, (field,))
+                if col is None:
+                    missing.append(str(q))
+                    continue
+                series_map[ident.symbol] = pd.to_numeric(hist[col], errors="coerce")
 
         if not series_map:
             out = pd.DataFrame(index=pd.DatetimeIndex([], name="Date"))
         else:
             out = pd.concat(series_map, axis=1).sort_index()
+            if not isinstance(out.index, pd.DatetimeIndex):
+                out.index = pd.DatetimeIndex(out.index)
             out.index.name = "Date"
         out.attrs["bfinance_provenance"] = "bfinance_lake_local" if self.has_local else "bfinance_lake_remote"
         out.attrs["bfinance_panel_field"] = field
@@ -1095,6 +1251,17 @@ class LakeClient:
         )
         return out
 
+    def _index_levels_frame(self) -> pd.DataFrame:
+        """Historical index levels: 30Y core file plus every local ind_close_all partition."""
+        frames = [self._read_table("indices/nifty_30y_ohlc_tri_pe.parquet")]
+        if self.has_local and self.lake_dir is not None:
+            for p in sorted((self.lake_dir / "indices").glob("ind_close_all_*.parquet")):
+                frames.append(self._read_parquet_safe(p))
+        frames = [f for f in frames if not f.empty]
+        if not frames:
+            return pd.DataFrame()
+        return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+
     def index_history(
         self,
         index_name: str = "NIFTY 50",
@@ -1103,7 +1270,7 @@ class LakeClient:
         end: Optional[Union[str, date]] = None,
     ) -> pd.DataFrame:
         """30Y Indian index OHLC + TRI + P/E, P/B, DivYield + India VIX + Nifty 1D Rate Index."""
-        df = self._read_table("indices/nifty_30y_ohlc_tri_pe.parquet")
+        df = self._index_levels_frame()
         if df.empty:
             return pd.DataFrame()
         idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name"))
@@ -1136,7 +1303,7 @@ class LakeClient:
 
         Missing indices are never filled with 0.0; omitted factors are recorded in attrs['bfinance_missing_factors'].
         """
-        df = self._read_table("indices/nifty_30y_ohlc_tri_pe.parquet")
+        df = self._index_levels_frame()
         if df.empty:
             return pd.DataFrame()
         idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name"))
@@ -1199,19 +1366,27 @@ class LakeClient:
         else:
             missing_factors.append("MKT_RF")
 
+        # Producer alignment: SMB = 0.5 * (Midcap150 + Smallcap250) - Nifty50,
+        # falling back to whichever small/mid leg is actually published.
+        mid = _daily_ret(_FACTOR_MID_INDEX)
         small = _daily_ret(_FACTOR_SMALL_INDEX)
         large = _daily_ret(_FACTOR_LARGE_INDEX)
-        if small is not None and large is not None:
-            cols["SMB"] = small.sub(large)
+        legs = [leg for leg in (mid, small) if leg is not None]
+        if large is not None and legs:
+            size_leg = pd.concat(legs, axis=1).mean(axis=1)
+            cols["SMB"] = size_leg.sub(large)
         else:
             missing_factors.append("SMB")
 
+        # Sector factors are market-excess (sec_ret - mkt), not RF-excess: the
+        # lake's sector TRI series are directly comparable to the Nifty 500 TRI.
+        # RF remains honestly omitted when the 1D rate index is unavailable.
         for factor_key, idx_name in _FACTOR_SECTORS.items():
             sec_ret = _daily_ret(idx_name)
             if sec_ret is None:
                 missing_factors.append(factor_key)
                 continue
-            cols[factor_key] = sec_ret.sub(rf) if rf is not None else sec_ret
+            cols[factor_key] = sec_ret.sub(mkt) if mkt is not None else sec_ret
 
         vix_lvl = _extract_level(_FACTOR_VIX_INDEX, prefer_tri=False)
         if vix_lvl is not None:
@@ -1231,6 +1406,7 @@ class LakeClient:
         out = out.dropna(how="all")
         out.attrs["bfinance_provenance"] = "bfinance_lake_factors"
         out.attrs["bfinance_factor_basis"] = basis_used
+        out.attrs["bfinance_sector_excess_basis"] = "vs_MKT"
         out.attrs["bfinance_missing_factors"] = missing_factors
         return out
 
@@ -1366,21 +1542,36 @@ class LakeClient:
         return pd.DataFrame()
 
     def shareholding(self, query: Union[str, int]) -> pd.DataFrame:
-        """25Y Shareholding summary & promoter pledge history from Lake."""
+        """25Y Shareholding summary & promoter pledge history from Lake (NSE + BSE unified)."""
         ident = self.resolve(query)
         if self.has_local:
-            df = self._filter_by_identity(self._read_table("shareholding/nse_shareholding_summary.parquet"), ident)
-            if df.empty:
-                df = self._filter_by_identity(self._read_table("shareholding/bse_shareholding_history.parquet"), ident)
+            nse_df = self._filter_by_identity(self._read_table("shareholding/nse_shareholding_summary.parquet"), ident)
+            bse_df = self._filter_by_identity(self._read_table("shareholding/bse_shareholding_history.parquet"), ident)
         else:
-            df = self.dossier(ident.symbol).get("shareholding", pd.DataFrame()).copy()
-        if df.empty:
+            dos = self.dossier(ident.symbol)
+            nse_df = dos.get("shareholding", pd.DataFrame()).copy()
+            bse_df = dos.get("shareholding_bse", pd.DataFrame()).copy()
+        frames: List[pd.DataFrame] = []
+        if not nse_df.empty:
+            frames.append(nse_df.assign(_src_prio=0))
+        if not bse_df.empty:
+            frames.append(bse_df.assign(_src_prio=1))
+        if not frames:
             return pd.DataFrame()
+        df = pd.concat(frames, ignore_index=True)
         dt_col = _first_col(df, (_C_QUARTER, _C_ASOF, _C_DATE, "PeriodEnd"))
         if dt_col is not None:
             df = df.copy()
-            df["_dt"] = pd.to_datetime(df[dt_col], format="mixed", dayfirst=True, errors="coerce")
-            df = df.sort_values("_dt").drop(columns=["_dt"]).reset_index(drop=True)
+            q_dt = pd.to_datetime(df[dt_col], format="mixed", dayfirst=True, errors="coerce")
+            df[dt_col] = q_dt.dt.to_period("Q").dt.end_time.dt.date
+            mf_col = _first_col(df, ("MutualFundsPct",))
+            df["_has_xbrl"] = df[mf_col].notna() if mf_col is not None else False
+            df = (
+                df.sort_values([dt_col, "_has_xbrl", "_src_prio"], ascending=[True, False, True])
+                .drop_duplicates(subset=[dt_col], keep="first")
+                .drop(columns=["_has_xbrl", "_src_prio"], errors="ignore")
+                .reset_index(drop=True)
+            )
         df.attrs["bfinance_provenance"] = "bfinance_lake_shareholding"
         df.attrs["bfinance_symbol"] = ident.symbol
         return df
@@ -1524,6 +1715,8 @@ class LakeClient:
         limit: Optional[int] = None,
     ) -> pd.DataFrame:
         """Instant DuckDB query over snapshots/market_screener_latest.parquet (all 2,000+ NSE stocks)."""
+        if sql_filter:
+            sql_filter = _validate_sql_filter(sql_filter)
         if self.has_local and self.lake_dir is not None:
             snap = self.lake_dir / "snapshots" / "market_screener_latest.parquet"
             if not snap.exists():
@@ -1615,18 +1808,24 @@ class LakeClient:
                     "equities_nse": "equities/nse_cm_*.parquet",
                     "equities_bse": "equities/bse_cm_*.parquet",
                     "fo_nse": "derivatives/nse_fo_*.parquet",
+                    "fo_bse": "derivatives/bse_fo_*.parquet",
                     "fo_ban": "derivatives/fo_ban_list.parquet",
                     "indices": "indices/nifty_30y_ohlc_tri_pe.parquet",
+                    "indices_daily": "indices/ind_close_all_*.parquet",
+                    "all_indices": "indices/all_indices_snapshot.parquet",
                     "index_constituents": "indices/index_constituents_live.parquet",
+                    "nifty_constituents_pit": "universe/nifty_constituents_pit.parquet",
                     "financials": "fundamentals/xbrl_financials.parquet",
                     "shareholding": "shareholding/nse_shareholding_summary.parquet",
                     "shareholding_bse": "shareholding/bse_shareholding_history.parquet",
                     "named_holders": "shareholding/named_shareholders.parquet",
                     "actions_nse": "actions/nse_corporate_actions.parquet",
                     "actions_bse": "actions/bse_corporate_actions.parquet",
+                    "board_meetings": "actions/upcoming_board_meetings.parquet",
                     "mutual_funds": "mutual_funds/amfi_nav_*.parquet",
                     "fii_dii": "flows/cash_fii_dii_flows.parquet",
                     "participant_oi": "flows/fao_participant_oi_*.parquet",
+                    "participant_vol": "flows/fao_participant_vol_*.parquet",
                     "deals": "deals/bulk_block_deals.parquet",
                     "short_selling": "deals/short_selling.parquet",
                     "insider_pit": "deals/insider_trading_pit.parquet",
@@ -1639,8 +1838,10 @@ class LakeClient:
                     if list(self.lake_dir.glob(pat)):
                         glob_str = (self.lake_dir / pat).as_posix()
                         self._duck.execute(f"CREATE OR REPLACE VIEW {name} AS SELECT * FROM read_parquet('{glob_str}', union_by_name=true);")
-            cur = self._duck.cursor()
-        return (cur.execute(query, list(params)) if params else cur.execute(query)).df()
+                # The cursor and its execute/.df() must stay under the same lock as
+                # reload()/close(), otherwise a concurrent sync closes DuckDB mid-query.
+                cur = self._duck.cursor()
+                return (cur.execute(query, list(params)) if params else cur.execute(query)).df()
 
     # ------------------------------------------------------------ Atomic Profile Sync
 
