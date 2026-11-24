@@ -38,12 +38,18 @@ _LAKE_COL_CANDIDATES: Dict[str, tuple[str, ...]] = {
     "ROE_%": ("ROE_Pct", "ROE", "ROE_%"),
     "DivYield_%": ("DivYield_Pct", "DivYield", "DividendYield_Pct", "DivYield_%"),
     "BookValue": ("BookValuePerShare", "BookValue", "BVPS"),
+    "BookValue_Cr": ("BookValue_Cr", "BookValueCr"),
+    "TotalShares": ("TotalShares", "SharesOutstanding"),
     "DE": ("DebtToEquity", "DE", "Debt_Equity"),
     "SalesCAGR10": ("SalesCAGR_10Y", "SalesGrowth_10Y"),
     "ProfitCAGR10": ("ProfitCAGR_10Y", "PATCAGR_10Y"),
     "SalesCAGR5": ("SalesCAGR_5Y", "SalesGrowth_5Y", "SalesCAGR_3Y"),
     "ProfitCAGR5": ("ProfitCAGR_5Y", "PATCAGR_5Y", "ProfitCAGR_3Y"),
 }
+
+# Honesty annotations for the Lake screener snapshot (which lacks these columns).
+_LAKE_DIVYIELD_OMITTED = "DivYield column absent in Lake screener snapshot"
+_LAKE_CAGR_CAVEAT = "10Y CAGR columns absent in Lake screener snapshot; filtered on point-in-time ROCE/ROE/MarketCap only"
 
 
 def _pick_lake_col(df: pd.DataFrame, key: str) -> Optional[str]:
@@ -55,13 +61,73 @@ def _pick_lake_col(df: pd.DataFrame, key: str) -> Optional[str]:
     return None
 
 
-def _normalize_lake_screener(df: pd.DataFrame) -> pd.DataFrame:
+def _security_master_name_map(lake: Optional[Any] = None) -> Dict[str, str]:
+    """Symbol -> CompanyName crosswalk from security_master_unified.parquet.
+
+    Lazy and fully guarded: no lake import at module import time, and a missing
+    lake/Parquet/column yields an empty map rather than an exception. An empty
+    map means the caller leaves Name blank -- it never invents a name.
+    """
+    try:
+        if lake is None:
+            from bfinance.lake.client import default_lake
+            lake = default_lake()
+        reader = getattr(lake, "_read_table", None)
+        if reader is None:
+            return {}
+        master = reader("universe/security_master_unified.parquet")
+        if master is None or getattr(master, "empty", True):
+            return {}
+        sym_col = next(
+            (c for c in master.columns if str(c).strip().lower() == "symbol"), None
+        )
+        name_col = next(
+            (c for c in master.columns
+             if str(c).strip().lower() in ("company_name", "companyname")), None
+        )
+        if sym_col is None or name_col is None:
+            return {}
+        mapping: Dict[str, str] = {}
+        for sym, name in zip(master[sym_col], master[name_col]):
+            key = normalize_symbol(str(sym)) if sym is not None and pd.notna(sym) else ""
+            if key and name is not None and pd.notna(name) and str(name).strip():
+                mapping[key] = str(name).strip()
+        return mapping
+    except Exception as exc:
+        logger.debug("Screen: security-master name lookup unavailable (%s)", exc)
+        return {}
+
+
+def _normalize_lake_screener(df: pd.DataFrame, *, lake: Optional[Any] = None) -> pd.DataFrame:
     out = pd.DataFrame(index=df.index)
     for out_col in _SCREEN_OUT_COLS:
         src = _pick_lake_col(df, out_col)
         out[out_col] = df[src] if src is not None else None
+
+    # Producer publishes BookValue_Cr (rupee crore) and TotalShares, not a BVPS
+    # column. Derive the per-share book value honestly: 1 Cr = 1e7 rupees and
+    # TotalShares is an absolute share count. A non-positive/missing share count
+    # stays NaN -- it is never turned into 0.0 or any other fabricated number.
+    bv_cr = _pick_lake_col(df, "BookValue_Cr")
+    shares = _pick_lake_col(df, "TotalShares")
+    if bv_cr is not None and shares is not None:
+        bv = pd.to_numeric(df[bv_cr], errors="coerce")
+        sh = pd.to_numeric(df[shares], errors="coerce")
+        derived = (bv * 1e7) / sh.where(sh > 0)
+        out["BookValue"] = out["BookValue"].fillna(derived)
+
     for num_col in ("Price", "MarketCap_Cr", "PE", "ROCE_%", "ROE_%", "DivYield_%", "BookValue"):
         out[num_col] = pd.to_numeric(out[num_col], errors="coerce")
+
+    # Producer has no CompanyName column. Fill only genuinely blank Name cells
+    # from the security master; an existing name is never overwritten.
+    if out["Name"].isna().any():
+        name_map = _security_master_name_map(lake)
+        if name_map:
+            keys = out["Symbol"].map(
+                lambda s: normalize_symbol(str(s)) if s is not None and pd.notna(s) else ""
+            )
+            out["Name"] = out["Name"].fillna(keys.map(name_map))
     return out
 
 
@@ -120,11 +186,19 @@ class Screen:
         filter_fn: Callable[[Ticker], bool],
         *,
         lake_filter_fn: Optional[Callable[[pd.DataFrame], pd.Series]] = None,
+        lake_required: Optional[tuple[str, str]] = None,
+        lake_caveat: Optional[tuple[tuple[str, ...], str]] = None,
     ):
         self.name = name
         self.description = description
         self.filter_fn = filter_fn
         self.lake_filter_fn = lake_filter_fn
+        # (column key, omission reason): if the Lake snapshot lacks that column
+        # this screen cannot answer honestly from Lake and must fall back.
+        self.lake_required = lake_required
+        # (column keys, message): if every listed column is absent, the Lake
+        # filter silently dropped a gate and the result must carry a caveat.
+        self.lake_caveat = lake_caveat
 
     def __call__(
         self,
@@ -152,6 +226,18 @@ class Screen:
             raw = lake.screener()
             if raw is None or raw.empty:
                 return pd.DataFrame(columns=_SCREEN_OUT_COLS) if policy == "lake_only" else None
+            # A screen whose gate needs a column the Lake snapshot does not carry
+            # cannot answer honestly from Lake. Under lake_first it must fall back
+            # to the live path; under lake_only it must report an explicit omission
+            # rather than an empty result that silently claims "0 stocks matched".
+            if self.lake_required is not None:
+                key, reason = self.lake_required
+                if _pick_lake_col(raw, key) is None:
+                    if policy == "lake_only":
+                        omitted = pd.DataFrame(columns=_SCREEN_OUT_COLS)
+                        omitted.attrs["bfinance_screen_omitted_reason"] = reason
+                        return omitted
+                    return None
             if universe is not None:
                 sym_col = _pick_lake_col(raw, "Symbol")
                 if sym_col is not None:
@@ -159,11 +245,15 @@ class Screen:
                     raw = raw[raw[sym_col].astype(str).str.strip().str.upper().isin(wanted)]
             mask = self.lake_filter_fn(raw)
             filtered = raw.loc[mask.fillna(False)]
-            out = _normalize_lake_screener(filtered)
+            out = _normalize_lake_screener(filtered, lake=lake)
             out.sort_values(by="MarketCap_Cr", ascending=False, inplace=True, na_position="last")
             if max_stocks is not None:
                 out = out.head(max_stocks)
             out = out.reset_index(drop=True)
+            if self.lake_caveat is not None:
+                keys, message = self.lake_caveat
+                if all(_pick_lake_col(raw, key) is None for key in keys):
+                    out.attrs["bfinance_screen_caveat"] = message
             out.attrs["bfinance_screen_source"] = "bfinance_lake_duckdb"
             return out
         except Exception as exc:
@@ -303,6 +393,7 @@ class ScreenerRegistry:
             description="Point-in-time ROCE>=15%, ROE>=15%, mcap>=5000Cr; 10Y sales/profit growth>0 required",
             filter_fn=_filter,
             lake_filter_fn=_lake_filter,
+            lake_caveat=(("SalesCAGR10", "ProfitCAGR10"), _LAKE_CAGR_CAVEAT),
         )
 
     @property
@@ -391,6 +482,7 @@ class ScreenerRegistry:
             description="Stable cash-generative businesses with high dividend payouts",
             filter_fn=_filter,
             lake_filter_fn=_lake_filter,
+            lake_required=("DivYield_%", _LAKE_DIVYIELD_OMITTED),
         )
 
     @property
@@ -431,6 +523,12 @@ class ScreenerRegistry:
             description="P/E<=20, ROE>=15% with sales/profit growth>=10% or PEG<=2 when available",
             filter_fn=_filter,
             lake_filter_fn=_lake_filter,
+            # The Lake path only has a growth gate when a CAGR column exists. When
+            # none of them do, that gate was silently dropped, so mark the result.
+            lake_caveat=(
+                ("SalesCAGR10", "ProfitCAGR10", "SalesCAGR5", "ProfitCAGR5"),
+                _LAKE_CAGR_CAVEAT,
+            ),
         )
 
     def custom(self, name: str, filter_fn: Callable[[Ticker], bool], description: str = "") -> Screen:
