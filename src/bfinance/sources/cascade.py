@@ -461,6 +461,17 @@ def resolve(
         requires=requires,
     )
     if not planned.ordered:
+        if planned.excluded:
+            raise SourceUnavailableError(
+                unavailable_message(
+                    capability,
+                    planned.basis,
+                    (),
+                    excluded=planned.excluded,
+                    registry=reg,
+                    health=led,
+                )
+            )
         raise SourceBasisError(
             f"no source registered for {capability!r} publishes the {planned.basis.value} basis, "
             f"so this request cannot be served by any of them and asking again will not change "

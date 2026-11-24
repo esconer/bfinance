@@ -549,7 +549,7 @@ def build_default() -> Registry:
         SourceSpec(
             name="lake-primary",
             capabilities=("price_history", "statements"),
-            bases=(Basis.AS_TRADED, Basis.SPLIT_ADJUSTED, Basis.DIVIDEND_ADJUSTED, Basis.CONSOLIDATED),
+            bases=(Basis.AS_TRADED, Basis.SPLIT_ADJUSTED, Basis.DIVIDEND_ADJUSTED, Basis.CONSOLIDATED, Basis.STANDALONE),
             note=(
                 "MIT read-only LakeClient reading local synced Parquet (<5ms) or remote HTTPS "
                 "by_ticker .pack byte-ranges (~120ms) published by bfinance-datalake."

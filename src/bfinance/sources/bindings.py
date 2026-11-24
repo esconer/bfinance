@@ -522,10 +522,12 @@ def lake_read(entry: Any, request: Mapping[str, Any]) -> Any:
     capability = str(request.get("capability") or "price_history")
     symbol = _require(request, "symbol")["symbol"]
     if capability == "statements":
+        raw_freq = str(request.get("frequency") or "").strip().lower()
+        pt = "Annual" if raw_freq in ("annual", "yearly") else ("Quarterly" if raw_freq == "quarterly" else request.get("frequency"))
         return _resolved(
             client.fundamentals(
                 symbol,
-                period_type=request.get("frequency"),
+                period_type=pt,
                 as_of=request.get("as_of"),
             )
         )
