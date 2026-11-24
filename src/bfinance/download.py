@@ -13,6 +13,7 @@ from bfinance.cache.sqlite_cache import SQLiteCache
 from bfinance.market.ohlcv import OHLCVEngine, resolve_price_source_names
 from bfinance.screener.client import ScreenerClient
 from bfinance.ticker import Ticker
+from bfinance.utils.async_bridge import run_async
 
 logger = logging.getLogger(__name__)
 
@@ -516,18 +517,7 @@ def download(
     )
 
     try:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop and loop.is_running():
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(lambda: asyncio.run(coro))
-                return future.result()
-        else:
-            return asyncio.run(coro)
+        return run_async(coro)
     except (NotImplementedError, ValueError):
         # Programming/contract errors always propagate, regardless of raise_errors.
         raise

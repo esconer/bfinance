@@ -77,6 +77,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 import httpx
 
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import ParsingError
 
 from .errors import StatementSourceError
@@ -647,16 +648,4 @@ async def fetch_fundamentals_json(
 
 def fetch_fundamentals_json_sync(symbol: str, **kwargs: Any) -> Any:
     """Blocking wrapper over :func:`fetch_fundamentals_json`, safe inside running event loops."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(
-                lambda: asyncio.run(fetch_fundamentals_json(symbol, **kwargs))
-            ).result()
-    return asyncio.run(fetch_fundamentals_json(symbol, **kwargs))
+    return run_async(fetch_fundamentals_json(symbol, **kwargs))

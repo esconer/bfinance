@@ -133,7 +133,6 @@ import logging
 import os
 import random
 import re
-import threading
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -141,7 +140,9 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import httpx
 
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import BFinanceError, ParsingError
+from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
 
@@ -1783,8 +1784,6 @@ USER_AGENTS = [
 ]
 
 MIN_REQUEST_INTERVAL_MS = 2000.0
-_PACING_LOCK = threading.Lock()
-_GLOBAL_LAST_REQUEST_TIME = 0.0
 
 
 class CostsClient:
@@ -1816,7 +1815,6 @@ class CostsClient:
         #: so the cache logic can be tested without a PDF dependency, and so a caller with a
         #: different PDF stack can supply it.
         self.text_extractor = text_extractor or extract_pdf_text
-        self._last_request_time = 0.0
         self._texts: Dict[str, Tuple[str, float]] = {}
         self.request_count = 0
 
@@ -1828,23 +1826,9 @@ class CostsClient:
             "Referer": "https://www.nseindia.com/resources/exchange-communication-holidays",
         }
 
-    async def _throttle(self) -> None:
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            wait = 0.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(
-                    0.01, 0.05
-                )
-                _GLOBAL_LAST_REQUEST_TIME = now + wait
-            else:
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait > 0.0:
-            await asyncio.sleep(wait)
-        self._last_request_time = time.monotonic()
+    async def _throttle(self, ref: str) -> None:
+        """Pace against the shared per-host slot for this circular's URL."""
+        await pace_host_async(CIRCULAR_URLS[ref], self.min_request_interval_ms)
 
     def _cached(self, ref: str) -> Optional[str]:
         if self.ttl_seconds <= 0.0:
@@ -1879,7 +1863,7 @@ class CostsClient:
         last_error: Optional[Exception] = None
         async with httpx.AsyncClient(**kwargs) as client:
             for attempt in range(self.max_retries):
-                await self._throttle()
+                await self._throttle(ref)
                 try:
                     response = await client.get(CIRCULAR_URLS[ref], headers=self._headers())
                 except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -1903,7 +1887,7 @@ class CostsClient:
 
     def circular_text(self, ref: str, *, force_refresh: bool = False) -> str:
         """Sync variant of :meth:`circular_text_async`."""
-        return _run(self.circular_text_async(ref, force_refresh=force_refresh))
+        return run_async(self.circular_text_async(ref, force_refresh=force_refresh))
 
     async def schedule_async(self, *, force_refresh: bool = False) -> CostSchedule:
         """Fetch both circulars and build a :class:`CostSchedule`.
@@ -1919,21 +1903,7 @@ class CostsClient:
 
     def schedule(self, *, force_refresh: bool = False) -> CostSchedule:
         """Sync variant of :meth:`schedule_async`."""
-        return _run(self.schedule_async(force_refresh=force_refresh))
-
-
-def _run(coro):
-    """Bridge to sync, matching ``nse.corporate_actions._run_async``."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():  # pragma: no cover - notebook re-entry
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
+        return run_async(self.schedule_async(force_refresh=force_refresh))
 
 
 def extract_pdf_text(payload: bytes) -> str:

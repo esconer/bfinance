@@ -219,8 +219,6 @@ import logging
 import os
 import random
 import re
-import threading
-import time
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Dict, List, NoReturn, Optional, Sequence, Tuple, Union
@@ -231,11 +229,13 @@ import pandas as pd
 
 from bfinance.cache.sqlite_cache import SQLiteCache
 from bfinance.nse.marketlens import validate_nse_symbol
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import (
     ParsingError,
     RateLimitExceededError,
     UpstreamServiceError,
 )
+from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
 
@@ -345,12 +345,6 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
 ]
-
-# Process-global pacing, the same scheme as ``nse.corporate_actions`` and ``nse.marketlens``:
-# several agents and several clients share one process against one edge.
-_PACING_LOCK = threading.Lock()
-_GLOBAL_LAST_REQUEST_TIME = 0.0
-
 
 # --------------------------------------------------------------------- date handling
 
@@ -1459,20 +1453,6 @@ def fpi_ownership(symbol: Optional[str] = None) -> NoReturn:
 # --------------------------------------------------------------------------- async bridge
 
 
-def _run_async(coro):
-    """Bridge to sync, matching ``nse.corporate_actions._run_async``."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
-
-
 class _DefaultCache:
     """Sentinel for the ``cache`` argument, matching ``screener.client`` in meaning.
 
@@ -1555,7 +1535,6 @@ class OwnershipClient:
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
         self.prime_cookie_on_block = prime_cookie_on_block
-        self._last_request_time = 0.0
         self._cookie_primed = False
         self._cookies = httpx.Cookies()
         #: True when a blocked response forced a landing-page prime, so a caller can see the
@@ -1584,27 +1563,8 @@ class OwnershipClient:
         return headers
 
     async def _throttle_pacing(self) -> None:
-        """Pace requests against a process-global clock."""
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait_sec = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(
-                    0.01, 0.05
-                )
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(
-                _GLOBAL_LAST_REQUEST_TIME, self._last_request_time
-            )
+        """Pace requests against the shared per-host slot for :data:`BASE_URL`."""
+        await pace_host_async(BASE_URL, self.min_request_interval_ms)
 
     async def _prime_cookie(self, client: httpx.AsyncClient, *, force: bool = False) -> None:
         """Fetch the landing page once so a retry carries a session cookie.
@@ -1769,7 +1729,7 @@ class OwnershipClient:
         force_refresh: bool = False,
     ) -> pd.DataFrame:
         """Sync variant of :meth:`shareholding_patterns_async`."""
-        return _run_async(self.shareholding_patterns_async(symbol, index, force_refresh))
+        return run_async(self.shareholding_patterns_async(symbol, index, force_refresh))
 
     # ------------------------------------------------------------------ public: group 2
 
@@ -1823,7 +1783,7 @@ class OwnershipClient:
         force_refresh: bool = False,
     ) -> pd.DataFrame:
         """Sync variant of :meth:`deals_async`."""
-        return _run_async(self.deals_async(kinds, expected_date, force_refresh))
+        return run_async(self.deals_async(kinds, expected_date, force_refresh))
 
     # ------------------------------------------------------------------ public: group 3a
 
@@ -1870,7 +1830,7 @@ class OwnershipClient:
         force_refresh: bool = False,
     ) -> PledgeProbe:
         """Sync variant of :meth:`probe_pledge_async`."""
-        return _run_async(
+        return run_async(
             self.probe_pledge_async(symbol, from_date, to_date, index, force_refresh)
         )
 

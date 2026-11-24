@@ -176,6 +176,7 @@ from typing import Any, AsyncIterator, Dict, Iterable, List, Literal, Optional, 
 import httpx
 import pandas as pd
 
+from bfinance.utils.async_bridge import run_async as _run_async
 from bfinance.utils.exceptions import (
     ParsingError,
     RateLimitExceededError,
@@ -759,21 +760,6 @@ def iter_trading_days(start, end) -> List[_date]:
             days.append(cursor)
         cursor += timedelta(days=1)
     return days
-
-
-def _run_async(coro):
-    """Bridge to sync, matching ``nse.marketlens._run_async`` and ``Ticker._run_async``."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
 
 
 # ------------------------------------------------------------------ parsing

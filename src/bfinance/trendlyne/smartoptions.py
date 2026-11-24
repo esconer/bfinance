@@ -109,8 +109,6 @@ import logging
 import os
 import random
 import re
-import threading
-import time
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -119,14 +117,16 @@ from urllib.parse import urlencode
 import httpx
 import pandas as pd
 
+from bfinance.utils.async_bridge import run_async
+from bfinance.utils.pacing import pace_host_async
 from bfinance.utils.symbols import normalize_symbol
 
 # ``USER_AGENTS`` and ``parse_envelope`` are public in :mod:`bfinance.trendlyne.client` and are
 # **imported, not copied**. The browser UA strings and the envelope unwrapper are host-independent,
 # and a second copy of either is a second thing to keep correct — the same argument the package
-# makes about its pacing algorithm. ``_run_async``, ``_parse_retry_after`` and the pacing lock are
-# private in ``client.py``; each is replicated below as a named twin rather than imported across a
-# privacy boundary, which is this repo's own convention.
+# makes about its pacing algorithm. Pacing and the sync bridge now use the shared
+# ``bfinance.utils.pacing`` / ``bfinance.utils.async_bridge`` helpers; ``_parse_retry_after`` stays a
+# named twin because it is private in ``client.py``, which is this repo's own convention.
 from .client import USER_AGENTS, parse_envelope
 from .errors import (
     TrendlyneError,
@@ -179,14 +179,9 @@ SMART_OPTIONS_FLAG = "allow_smart_options"
 #: pacing outright, which is how the offline tests run.
 DEFAULT_MIN_REQUEST_INTERVAL_MS = 1000.0
 
-#: Global pacing state for **this host only**, on the algorithm
-#: ``bfinance.trendlyne.client`` already uses (``_GLOBAL_PACING_LOCK`` + a monotonic clock +
-#: 10-50 ms of jitter). It is a deliberate twin, not a second algorithm: the module-level
-#: ``_throttle_pacing`` below is the same reservation step as ``TrendlyneClient._throttle_pacing``,
-#: with one difference — it reads this module's own slot. See
-#: :data:`DEFAULT_MIN_REQUEST_INTERVAL_MS` for why the slot is not shared across the two hosts.
-_GLOBAL_PACING_LOCK = threading.Lock()
-_GLOBAL_LAST_REQUEST_TIME = 0.0
+#: Pacing is now reserved by :func:`bfinance.utils.pacing.pace_host_async`, keyed on this host's
+#: URL. The slot stays per-host (see :data:`DEFAULT_MIN_REQUEST_INTERVAL_MS` for why the two
+#: trendlyne hosts do not share one), and ``0.0`` disables pacing outright for offline tests.
 
 #: ``Retry-After`` cap in seconds, so a hostile or accidental header cannot stall us. Twin of
 #: ``client._MAX_RETRY_AFTER_SEC`` — the value is a politeness bound, not a host property.
@@ -215,21 +210,6 @@ def _parse_retry_after(response: Optional[httpx.Response]) -> Optional[float]:
     if delay < 0:
         return None
     return min(delay, _MAX_RETRY_AFTER_SEC)
-
-
-def _run_async(coro):
-    """Bridge to sync, matching ``client._run_async`` and every other twin in this repo."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
 
 
 #: ``expDate`` must be exactly this and nothing else. ``YYYY-MM-DD``, four/two/two digits, anchored.
@@ -610,32 +590,6 @@ def parse_option_chain(
     )
 
 
-async def _throttle_pacing(min_request_interval_ms: float) -> None:
-    """Reserve this host's pacing slot, on ``TrendlyneClient``'s algorithm.
-
-    Deliberate twin of :meth:`bfinance.trendlyne.client.TrendlyneClient._throttle_pacing` — the
-    same reservation under the same lock, with the same 10-50 ms of jitter — differing only in
-    which module's slot it reads. See :data:`DEFAULT_MIN_REQUEST_INTERVAL_MS` for why the slot is
-    per host.
-
-    ``0.0`` returns without sleeping, which is how the offline tests run.
-    """
-    global _GLOBAL_LAST_REQUEST_TIME
-    if min_request_interval_ms <= 0:
-        return
-    wait_sec = 0.0
-    with _GLOBAL_PACING_LOCK:
-        now = time.monotonic()
-        elapsed_ms = (now - _GLOBAL_LAST_REQUEST_TIME) * 1000.0
-        if elapsed_ms < min_request_interval_ms:
-            wait_sec = (min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(0.01, 0.05)
-            _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-        else:
-            _GLOBAL_LAST_REQUEST_TIME = now
-    if wait_sec > 0.0:
-        await asyncio.sleep(wait_sec)
-
-
 class SmartOptionsClient:
     """Client for ``smartoptions.trendlyne.com``. Constructing it performs **no I/O**.
 
@@ -741,6 +695,10 @@ class SmartOptionsClient:
             "Referer": f"{self.base_url}/",
         }
 
+    async def _throttle_pacing(self) -> None:
+        """Reserve this host's shared pacing slot; ``0.0`` disables it for offline tests."""
+        await pace_host_async(self.base_url, self.min_request_interval_ms)
+
     async def _send(self, path: str) -> httpx.Response:
         """GET with pacing and retry. Returns the 200 response or raises a typed error.
 
@@ -777,7 +735,7 @@ class SmartOptionsClient:
         last_response_error: Optional[TrendlyneError] = None
 
         for attempt in range(self.max_retries):
-            await _throttle_pacing(self.min_request_interval_ms)
+            await self._throttle_pacing()
             client_kwargs: Dict[str, Any] = {
                 "timeout": self.timeout,
                 "follow_redirects": True,
@@ -956,7 +914,7 @@ class SmartOptionsClient:
         allow_smart_options: Optional[bool] = None,
     ) -> OptionChainResult:
         """Sync variant of :meth:`option_chain_async`, on the repo's shared bridge."""
-        return _run_async(
+        return run_async(
             self.option_chain_async(
                 symbol, expiry, allow_smart_options=allow_smart_options
             )

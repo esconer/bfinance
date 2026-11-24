@@ -134,8 +134,6 @@ import hashlib
 import io
 import json
 import os
-import threading
-import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -145,6 +143,7 @@ import httpx
 import pandas as pd
 
 from bfinance.utils.exceptions import BFinanceError, ParsingError, UpstreamServiceError
+from bfinance.utils.pacing import pace_host_sync
 
 #: Every public name in this module, and nothing else. Without it, ``from bfinance.universe
 #: import *`` binds this module's own ``pd``, ``httpx``, ``csv``, ``json``, ``date`` and
@@ -719,24 +718,6 @@ def _members_from_frame(frame: pd.DataFrame) -> list[dict[str, Optional[str]]]:
 # ------------------------------------------------------------------ the archive
 
 
-_GLOBAL_PACING_LOCK = threading.Lock()
-_GLOBAL_NEXT_REQUEST_AT = 0.0
-
-
-def _pace(min_interval: float) -> None:
-    """Global inter-request spacing for :data:`ARCHIVE_HOST`."""
-    global _GLOBAL_NEXT_REQUEST_AT
-    if min_interval <= 0:
-        return
-    with _GLOBAL_PACING_LOCK:
-        now = time.monotonic()
-        wait = _GLOBAL_NEXT_REQUEST_AT - now
-        if wait > 0:
-            time.sleep(wait)
-            now = time.monotonic()
-        _GLOBAL_NEXT_REQUEST_AT = now + min_interval
-
-
 class UniverseArchive:
     """Dated, content-addressed, run-length-encoded archive of index membership.
 
@@ -1158,7 +1139,7 @@ class UniverseArchive:
             headers={"User-Agent": "bfinance/0.1 (+index membership recorder)"},
         )
         try:
-            _pace(min_interval)
+            pace_host_sync(ARCHIVE_HOST, min_interval * 1000.0)
             response = http.get(spec.url)
         except httpx.HTTPError as exc:
             raise UpstreamServiceError(f"GET {spec.url} failed: {exc}") from exc

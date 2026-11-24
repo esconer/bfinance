@@ -118,6 +118,7 @@ import httpx
 import numpy as np
 import pandas as pd
 
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import (
     RateLimitExceededError,
     TickerNotFoundError,
@@ -596,23 +597,6 @@ def parse_ohlc_payload(
 # --------------------------------------------------------------------------- #
 
 
-def _run_async(coro):
-    """Bridge to sync. A running loop in this thread gets a one-worker thread, because
-    ``asyncio.run`` cannot nest; the thread is joined, so the value is materialised at the call
-    rather than escaping into the caller's frame.
-    """
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
-
-
 class PriceProvider:
     """One symbol's daily OHLC, over the three routes the module docstring names.
 
@@ -872,7 +856,7 @@ class PriceProvider:
         include_last_week: bool = True,
     ) -> pd.DataFrame:
         """Sync variant of :meth:`price_history_async`."""
-        return _run_async(
+        return run_async(
             self.price_history_async(
                 symbol, start=start, end=end, include_last_week=include_last_week
             )

@@ -195,8 +195,6 @@ import logging
 import os
 import random
 import re
-import threading
-import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 from zoneinfo import ZoneInfo
 
@@ -204,11 +202,13 @@ import httpx
 import pandas as pd
 
 from bfinance.nse.marketlens import validate_nse_symbol
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import (
     ParsingError,
     RateLimitExceededError,
     UpstreamServiceError,
 )
+from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
 
@@ -268,11 +268,6 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
 ]
-
-# Global pacing, deliberately the same process-global scheme as ``nse.bhavcopy`` and
-# ``nse.marketlens``: a market-wide pull is a large payload and NSE blocks bursty clients.
-_PACING_LOCK = threading.Lock()
-_GLOBAL_LAST_REQUEST_TIME = 0.0
 
 # ------------------------------------------------------------------ subject grammar
 #
@@ -1144,20 +1139,6 @@ def unexplained_price_jumps(
     return out[out["ExplainedBy"].isna()].reset_index(drop=True)
 
 
-def _run_async(coro):
-    """Bridge to sync, matching ``nse.marketlens._run_async`` and ``Ticker._run_async``."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
-
-
 # ------------------------------------------------------------------ client
 
 
@@ -1182,7 +1163,6 @@ class CorporateActionsClient:
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
         self.prime_cookie_on_block = prime_cookie_on_block
-        self._last_request_time = 0.0
         self._cookie_primed = False
         self._cookies = httpx.Cookies()
         #: Set when a blocked response forced a landing-page prime, so a caller can see the retry
@@ -1201,31 +1181,12 @@ class CorporateActionsClient:
         return headers
 
     async def _throttle_pacing(self) -> None:
-        """Pace requests against a process-global clock.
+        """Pace requests against the shared per-host slot for :data:`BASE_URL`.
 
-        Same 300 ms floor plus jitter as the sibling NSE clients. A 30-year market-wide pull is a
+        Same 300 ms floor as the sibling NSE clients. A 30-year market-wide pull is a
         multi-megabyte payload; bursting N of those is what gets a client blocked.
         """
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait_sec = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(
-                    0.01, 0.05
-                )
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(
-                _GLOBAL_LAST_REQUEST_TIME, self._last_request_time
-            )
+        await pace_host_async(BASE_URL, self.min_request_interval_ms)
 
     async def _prime_cookie(self, client: httpx.AsyncClient, *, force: bool = False) -> None:
         """Fetch the landing page once so a retry carries a session cookie.
@@ -1379,7 +1340,7 @@ class CorporateActionsClient:
         index: str = "equities",
     ) -> pd.DataFrame:
         """Sync variant of :meth:`corporate_actions_async`."""
-        return _run_async(self.corporate_actions_async(symbol, start, end, index))
+        return run_async(self.corporate_actions_async(symbol, start, end, index))
 
     async def actions_async(
         self,
@@ -1404,7 +1365,7 @@ class CorporateActionsClient:
         index: str = "equities",
     ) -> pd.DataFrame:
         """Sync variant of :meth:`actions_async`."""
-        return _run_async(self.actions_async(symbol, start, end, index))
+        return run_async(self.actions_async(symbol, start, end, index))
 
 
 _DEFAULT_CLIENT: Optional[CorporateActionsClient] = None
