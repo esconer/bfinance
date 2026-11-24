@@ -4,13 +4,17 @@ Pytest test fixtures and configuration for bfinance test suite.
 
 import asyncio
 import os
+import re
 import sqlite3
+from functools import cache
+from pathlib import Path
 
 import pandas as pd
 import pytest
+
+import bfinance
 from bfinance.cache.sqlite_cache import SQLiteCache
 from bfinance.screener.client import ScreenerClient
-
 
 #: ``$BFINANCE_HOME`` as the process had it before any fixture could change it. It is what lets the
 #: autouse fixture below tell "the runner pointed the home somewhere for the whole session" apart
@@ -49,6 +53,66 @@ def bfinance_home(tmp_path, monkeypatch):
     if os.environ.get("BFINANCE_HOME") != _SHELL_HOME:
         return
     monkeypatch.setenv("BFINANCE_HOME", str(tmp_path / "bfinance_home"))
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "lake_policy: this test owns bfinance's routing policy (lake_first / lake_only / "
+        "live_only) itself; do not impose the suite-wide live_only default on it.",
+    )
+
+
+# A test module that reads or sets the routing policy -- by calling configure/reset_config,
+# reading get_config(), building a LakeClient/default_lake, planning a cascade, or naming the
+# lake registry row -- has already opted in to its own policy. Forcing live_only over those
+# tests would change what they measure (test_lake_integration.py asserts the lake_first default;
+# test_sources_cascade.py and test_ohlcv_price_sources.py assert that lake-primary is first in
+# try-order). Opting them out is not a special case per test: it is the general rule that a test
+# which names the policy owns the policy. Modules with no such reference are legacy/offline
+# tests, which must never fall into DEFAULT_LAKE_URL / GitHub because a monkeypatched engine
+# happened to reach the lake path first.
+_POLICY_OWNING_SOURCE_RE = re.compile(
+    r"\b(?:configure|reset_config|get_config|LakeClient|default_lake|lake_first|lake_only|"
+    r"lake_policy|lake-primary|plan|resolve|cascade|BFINANCE_LAKE)\b"
+)
+
+
+@cache
+def _module_owns_policy(path: str) -> bool:
+    try:
+        source = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return False
+    return bool(_POLICY_OWNING_SOURCE_RE.search(source))
+
+
+@pytest.fixture(autouse=True)
+def live_only_policy_by_default(request):
+    """Pin legacy offline tests to ``policy='live_only'`` so they never reach the lake URL.
+
+    v3 changed the default to ``policy='lake_first'`` with a real ``DEFAULT_LAKE_URL``. A
+    monkeypatched ``OHLCVEngine`` path that reaches the lake reader before its stub would
+    otherwise make an HTTP request to GitHub Releases on a cold runner. This fixture closes
+    that hole for every test that does not own its policy; teardown always calls
+    ``reset_config()`` so the next test sees the environment default again.
+
+    Opt-out is deliberate and twofold: an explicit ``@pytest.mark.lake_policy`` marker, or a
+    test module whose own source configures/queries the policy (``test_lake_integration.py``
+    and the cascade/routing modules). Those tests keep their own policy setup and are left
+    completely alone -- this fixture neither sets nor resets config for them.
+    """
+    module_path = getattr(request.module, "__file__", None)
+    if request.node.get_closest_marker("lake_policy") or (
+        module_path and _module_owns_policy(str(module_path))
+    ):
+        yield
+        return
+    bfinance.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bfinance.reset_config()
 
 
 # The previous fixture used ``db_path=":memory:"``. That was a no-op: ``_connect()`` opens a NEW
