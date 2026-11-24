@@ -7,8 +7,6 @@ import logging
 import os
 import random
 import re
-import threading
-import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple, Union
 import httpx
@@ -49,11 +47,6 @@ def _company_id_cache_key(symbol: str) -> str:
     """
     return f"screener_company_id_{symbol}"
 
-# Global pacing state shared across all client instances so concurrent
-# Ticker clients respect one rate limit instead of bursting N×.
-_GLOBAL_PACING_LOCK = threading.Lock()
-_GLOBAL_LAST_REQUEST_TIME = 0.0
-
 # Retry-After cap (seconds) so a malicious/huge header can't stall us.
 _MAX_RETRY_AFTER_SEC = 30.0
 
@@ -76,6 +69,8 @@ from bfinance.models.company import CompanyProfile, PeerStock
 from bfinance.screener.charts import ScreenerChartEngine
 from bfinance.screener.parser import ScreenerHTMLParser
 from bfinance.utils.exceptions import RateLimitExceededError, TickerNotFoundError, UpstreamServiceError
+from bfinance.utils.http import LoopClientPool
+from bfinance.utils.pacing import pace_host_async
 from bfinance.utils.symbols import normalize_symbol
 
 
@@ -210,7 +205,10 @@ class ScreenerClient:
         self.max_retries = max_retries
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
-        self._last_request_time = 0.0
+        # One keep-alive client per event loop, reused across every request this client makes.
+        # Tests stub the httpx.AsyncClient class itself, which the pool reaches at acquisition
+        # time, so their MockTransport seam is unchanged.
+        self._pool = LoopClientPool(timeout=timeout, proxy=self.proxy)
         # Per-instance copy of the TTL vocabulary, so `client.CATEGORY_TTL_HOURS[...] = x` retunes
         # this client and not every client in the process.
         self.CATEGORY_TTL_HOURS = dict(type(self).CATEGORY_TTL_HOURS)
@@ -249,29 +247,6 @@ class ScreenerClient:
         }
         return headers
 
-    async def _throttle_pacing(self):
-        """Enforce request pacing with randomized jitter to prevent burst detection."""
-        global _GLOBAL_LAST_REQUEST_TIME
-        # Reserve a global slot under lock so concurrent clients don't burst;
-        # single-client timing behavior is unchanged.
-        with _GLOBAL_PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                # Sleep remainder + 10-50ms random jitter
-                jitter = random.uniform(0.01, 0.05)
-                wait_sec = ((self.min_request_interval_ms - elapsed_ms) / 1000.0) + jitter
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _GLOBAL_PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(_GLOBAL_LAST_REQUEST_TIME, self._last_request_time)
-
     async def _send_with_retry(
         self,
         url: str,
@@ -284,19 +259,14 @@ class ScreenerClient:
             req_headers.update(headers)
 
         saw_429 = False
-        for attempt in range(self.max_retries):
-            await self._throttle_pacing()
-            try:
-                client_kwargs = {
-                    "timeout": self.timeout,
-                    "headers": req_headers,
-                    "follow_redirects": follow_redirects,
-                }
-                if self.proxy:
-                    client_kwargs["proxy"] = self.proxy
-
-                async with httpx.AsyncClient(**client_kwargs) as client:
-                    resp = await client.get(url, params=params)
+        async with self._pool.session() as client:
+            for attempt in range(self.max_retries):
+                await pace_host_async(self.BASE_URL, self.min_request_interval_ms)
+                try:
+                    resp = await client.get(
+                        url, params=params, headers=req_headers,
+                        follow_redirects=follow_redirects,
+                    )
                     if resp.status_code == 429:
                         saw_429 = True
                         if attempt == self.max_retries - 1:
@@ -325,16 +295,16 @@ class ScreenerClient:
                         await asyncio.sleep(backoff)
                         continue
                     return resp
-            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as e:
-                if attempt == self.max_retries - 1:
-                    logger.error("Failed to connect to Screener.in after %d attempts: %s", self.max_retries, e)
-                    raise UpstreamServiceError(f"Network error communicating with Screener.in: {e}") from e
-                backoff = 1.0 * (attempt + 1) + random.uniform(0.2, 0.8)
-                logger.warning(
-                    "Network error on %s: %s. Retrying in %.2fs (attempt %d/%d)...",
-                    url, e, backoff, attempt + 1, self.max_retries
-                )
-                await asyncio.sleep(backoff)
+                except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as e:
+                    if attempt == self.max_retries - 1:
+                        logger.error("Failed to connect to Screener.in after %d attempts: %s", self.max_retries, e)
+                        raise UpstreamServiceError(f"Network error communicating with Screener.in: {e}") from e
+                    backoff = 1.0 * (attempt + 1) + random.uniform(0.2, 0.8)
+                    logger.warning(
+                        "Network error on %s: %s. Retrying in %.2fs (attempt %d/%d)...",
+                        url, e, backoff, attempt + 1, self.max_retries
+                    )
+                    await asyncio.sleep(backoff)
 
         if saw_429:
             raise RateLimitExceededError("Screener.in rate limit exceeded after maximum retries.")

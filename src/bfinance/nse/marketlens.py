@@ -44,8 +44,6 @@ import logging
 import os
 import random
 import re
-import threading
-import time
 from typing import Any, Dict, Optional
 from zoneinfo import ZoneInfo
 
@@ -53,12 +51,14 @@ import httpx
 import numpy as np
 import pandas as pd
 
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import (
     NotAnNseSymbolError,
     RateLimitExceededError,
     TickerNotFoundError,
     UpstreamServiceError,
 )
+from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
 
@@ -87,9 +87,6 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
 ]
-
-_GLOBAL_PACING_LOCK = threading.Lock()
-_GLOBAL_LAST_REQUEST_TIME = 0.0
 
 _BSE_SUFFIXES = (".BO", ".BSE")
 _NSE_SUFFIX = ".NS"
@@ -159,21 +156,6 @@ def validate_nse_symbol(symbol: str) -> str:
     return cleaned
 
 
-def _run_async(coro):
-    """Bridge to sync, matching ``Ticker._run_async`` semantics."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
-
-
 class MarketLensClient:
     """Client for NSE's official MarketLens price-history endpoint.
 
@@ -196,7 +178,6 @@ class MarketLensClient:
         self.max_retries = max(1, int(max_retries))
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
-        self._last_request_time = 0.0
 
     # ---------------------------------------------------------------- internals
 
@@ -207,31 +188,14 @@ class MarketLensClient:
             "Accept-Language": "en-US,en;q=0.9",
         }
 
-    async def _throttle_pacing(self) -> None:
-        """Pace requests. No anti-bot to evade, but the 30Y payloads are large — be polite."""
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _GLOBAL_PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait_sec = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(0.01, 0.05)
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _GLOBAL_PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(_GLOBAL_LAST_REQUEST_TIME, self._last_request_time)
-
     async def _get_json(self, url: str) -> Dict[str, Any]:
         """GET with retry on 429/5xx/network. Raises typed errors, never returns None."""
         last_error: Optional[Exception] = None
 
         for attempt in range(self.max_retries):
-            await self._throttle_pacing()
+            # No anti-bot to evade, but the 30Y payloads are large — be polite. Shared,
+            # host-keyed pacing means every client hitting MarketLens honours one floor.
+            await pace_host_async(self.BASE_URL, self.min_request_interval_ms)
             try:
                 async with httpx.AsyncClient(
                     timeout=self.timeout, proxy=self.proxy, follow_redirects=True
@@ -394,7 +358,7 @@ class MarketLensClient:
 
     def price_history(self, symbol: str, period: str = "1Y") -> pd.DataFrame:
         """Sync variant of :meth:`price_history_async`."""
-        return _run_async(self.price_history_async(symbol, period))
+        return run_async(self.price_history_async(symbol, period))
 
     async def intraday_async(self, symbol: str) -> pd.DataFrame:
         """Nominally one-minute bars for the **current session only**.
@@ -419,7 +383,7 @@ class MarketLensClient:
 
     def intraday(self, symbol: str) -> pd.DataFrame:
         """Sync variant of :meth:`intraday_async`."""
-        return _run_async(self.intraday_async(symbol))
+        return run_async(self.intraday_async(symbol))
 
     async def search_async(self, query: str, limit: int = 10) -> pd.DataFrame:
         """Resolve a free-text query to NSE symbols.
@@ -448,7 +412,7 @@ class MarketLensClient:
 
     def search(self, query: str, limit: int = 10) -> pd.DataFrame:
         """Sync variant of :meth:`search_async`."""
-        return _run_async(self.search_async(query, limit=limit))
+        return run_async(self.search_async(query, limit=limit))
 
 
 _DEFAULT_CLIENT: Optional[MarketLensClient] = None

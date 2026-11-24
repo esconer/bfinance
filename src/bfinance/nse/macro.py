@@ -92,10 +92,10 @@ re-download a byte-identical file. Today is the one exception — a file publish
 is still settling upstream — which is handled by an explicit ``cache_today=False`` argument on
 the public reads rather than by a blanket expiry.
 
-Pacing is **not** shared with :mod:`bfinance.nse.bhavcopy`. Each module keeps its own
-module-global clock, so a process that drives both holds two independent rate limits. Both are
-opt-in clients that default to off, and the overlap is rare enough that sharing one clock
-across module privates was judged the worse trade; change it if that stops being true.
+Pacing is host-keyed and shared through :mod:`bfinance.utils.pacing`. This module reads
+``nsearchives.nseindia.com``/``archives.nseindia.com`` while :mod:`bfinance.nse.bhavcopy` reads
+other NSE hosts, so the two still hold independent floors — but the clock is no longer a
+module private duplicated here.
 """
 
 from __future__ import annotations
@@ -109,7 +109,6 @@ import os
 import random
 import re
 import threading
-import time
 from datetime import date as _date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -119,6 +118,9 @@ import numpy as np
 import pandas as pd
 
 from bfinance.nse.bhavcopy import iter_trading_days, to_date
+# The shared bridge replaces the local coroutine runner. The historical name is kept as an
+# alias because the public-surface contract asserts on the sync wrappers' source/seam.
+from bfinance.utils.async_bridge import run_async as _run_async
 from bfinance.utils.exceptions import (
     BFinanceError,
     ParsingError,
@@ -126,6 +128,7 @@ from bfinance.utils.exceptions import (
     TickerNotFoundError,
     UpstreamServiceError,
 )
+from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
 
@@ -461,7 +464,8 @@ USER_AGENTS = [
     "(KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
 ]
 
-# Module-global pacing, ported from nse.bhavcopy so concurrent clients respect one floor.
+# Legacy pacing seams, retained for callers/tests that still inspect them. The live clock now
+# lives in bfinance.utils.pacing and is keyed by host, not by module.
 _GLOBAL_PACING_LOCK = threading.Lock()
 _GLOBAL_LAST_REQUEST_TIME = 0.0
 
@@ -992,6 +996,7 @@ class HttpSource:
         self.max_retries = max(1, int(max_retries))
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
+        # Retained as a legacy seam; pacing now reserves slots in bfinance.utils.pacing.
         self._last_request_time = 0.0
 
     @staticmethod
@@ -1004,32 +1009,14 @@ class HttpSource:
             "Accept-Language": "en-US,en;q=0.9",
         }
 
-    async def _throttle_pacing(self) -> None:
-        global _GLOBAL_LAST_REQUEST_TIME
-        with _GLOBAL_PACING_LOCK:
-            now = time.monotonic()
-            last = max(self._last_request_time, _GLOBAL_LAST_REQUEST_TIME)
-            elapsed_ms = (now - last) * 1000.0
-            if elapsed_ms < self.min_request_interval_ms:
-                wait_sec = (self.min_request_interval_ms - elapsed_ms) / 1000.0 + random.uniform(
-                    0.01, 0.05
-                )
-                _GLOBAL_LAST_REQUEST_TIME = now + wait_sec
-            else:
-                wait_sec = 0.0
-                _GLOBAL_LAST_REQUEST_TIME = now
-        if wait_sec > 0.0:
-            await asyncio.sleep(wait_sec)
-        self._last_request_time = time.monotonic()
-        with _GLOBAL_PACING_LOCK:
-            _GLOBAL_LAST_REQUEST_TIME = max(
-                _GLOBAL_LAST_REQUEST_TIME, self._last_request_time
-            )
+    async def _throttle_pacing(self, url: str = DEFAULT_HOST) -> None:
+        """Reserve the shared, host-keyed slot for this archive request."""
+        await pace_host_async(url, self.min_request_interval_ms)
 
     async def get(self, url: str) -> Optional[bytes]:
         last_error: Optional[Exception] = None
         for attempt in range(self.max_retries):
-            await self._throttle_pacing()
+            await self._throttle_pacing(url)
             try:
                 async with httpx.AsyncClient(
                     timeout=self.timeout, proxy=self.proxy, follow_redirects=True
@@ -1497,21 +1484,6 @@ class MacroClient:
     def valuation_series(self, index: str, start, end, **kwargs) -> pd.DataFrame:
         """Sync variant of :meth:`valuation_series_async`."""
         return _run_async(self.valuation_series_async(index, start, end, **kwargs))
-
-
-def _run_async(coro):
-    """Bridge to sync, matching ``nse.bhavcopy._run_async`` and ``nse.marketlens._run_async``."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
 
 
 # --------------------------------------------------------------------------- shortcuts
