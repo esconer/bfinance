@@ -1838,10 +1838,10 @@ class LakeClient:
                     if list(self.lake_dir.glob(pat)):
                         glob_str = (self.lake_dir / pat).as_posix()
                         self._duck.execute(f"CREATE OR REPLACE VIEW {name} AS SELECT * FROM read_parquet('{glob_str}', union_by_name=true);")
-                # The cursor and its execute/.df() must stay under the same lock as
-                # reload()/close(), otherwise a concurrent sync closes DuckDB mid-query.
-                cur = self._duck.cursor()
-                return (cur.execute(query, list(params)) if params else cur.execute(query)).df()
+            # Query under the same lock as reload()/close() (no mid-query close) and
+            # after lazy init, so every sql() call returns the cursor's DataFrame.
+            cur = self._duck.cursor()
+            return (cur.execute(query, list(params)) if params else cur.execute(query)).df()
 
     # ------------------------------------------------------------ Atomic Profile Sync
 
