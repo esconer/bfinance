@@ -2,7 +2,6 @@
 Master Ticker facade providing 100% yfinance drop-in compatibility + Indian market superpowers.
 """
 
-import asyncio
 import importlib
 import logging
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
@@ -21,6 +20,7 @@ from bfinance.models.company import CompanyProfile, Concall
 from bfinance.models.options import OptionChain
 from bfinance.models.statements import FinancialStatement
 from bfinance.screener.client import ScreenerClient
+from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import BFinanceError, TickerNotFoundError, UpstreamServiceError
 from bfinance.utils.symbols import resolve_exchange_and_symbol
 
@@ -645,25 +645,20 @@ class Ticker:
         return tuple(self._degradations)
 
     # ------------------------------------------------------------- Internal loader
-    def _run_async(self, coro):
-        """Helper to run async coroutines synchronously."""
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop and loop.is_running():
-            import concurrent.futures
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(lambda: asyncio.run(coro))
-                return future.result()
-        else:
-            return asyncio.run(coro)
-
     def _ensure_profile(self, force_refresh: bool = False) -> CompanyProfile:
         if self._profile is None or force_refresh:
+            from bfinance.config import get_config
+            if get_config().policy == "lake_only":
+                err = UpstreamServiceError(
+                    f"{self.ticker}: Screener.in live profile fetch is disallowed under policy='lake_only'."
+                )
+                if self.raise_errors:
+                    raise err
+                self._degrade("company profile (Screener.in)", "disallowed under policy='lake_only'")
+                self._profile_degraded = True
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             try:
-                self._profile = self._run_async(
+                self._profile = run_async(
                     self.screener_client.get_company_profile(self.symbol, force_refresh=force_refresh)
                 )
                 self._profile_degraded = False
@@ -1031,7 +1026,7 @@ class Ticker:
             timeout=self._section_timeout, proxy=self._section_proxy
         )
         try:
-            events = self._run_async(client.corporate_actions_async(self.symbol))
+            events = run_async(client.corporate_actions_async(self.symbol))
         except BFinanceError as e:
             if self.raise_errors:
                 raise
@@ -1061,7 +1056,7 @@ class Ticker:
                 empty_div = pd.Series(dtype=float, name="Dividends")
                 empty_spl = pd.Series(dtype=float, name="Stock Splits")
                 empty_act = CorporateActionsEngine.build_actions(empty_div, empty_spl)
-                empty_act.attrs["bfinance_actions_source"] = "bfinance_lake"
+                empty_act.attrs["bfinance_actions_source"] = ACTIONS_SOURCE_NSE
                 self._lake_actions_cache = (empty_div, empty_spl, empty_act)
                 return self._lake_actions_cache
             if _LAKE_EXDATE_COL not in act_df.columns:
@@ -1118,6 +1113,16 @@ class Ticker:
     async def get_profile_async(self, force_refresh: bool = False) -> CompanyProfile:
         """Async variant of profile getter."""
         if self._profile is None or force_refresh:
+            from bfinance.config import get_config
+            if get_config().policy == "lake_only":
+                err = UpstreamServiceError(
+                    f"{self.ticker}: Screener.in live profile fetch is disallowed under policy='lake_only'."
+                )
+                if self.raise_errors:
+                    raise err
+                self._degrade("company profile (Screener.in)", "disallowed under policy='lake_only'")
+                self._profile_degraded = True
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             try:
                 self._profile = await self.screener_client.get_company_profile(
                     self.symbol, force_refresh=force_refresh
@@ -1367,7 +1372,7 @@ class Ticker:
                 eligible source failed. An ``UpstreamServiceError`` subclass, so existing
                 ``except UpstreamServiceError`` handlers need nothing new.
         """
-        return self._run_async(
+        return run_async(
             self.ohlcv_engine.fetch_history(
                 self.symbol,
                 period=period,
@@ -1669,8 +1674,6 @@ class Ticker:
         :meth:`bfinance.market.corporate.CorporateActionsEngine.extract_splits` documents why it
         cannot be tuned back in.
         """
-        from bfinance.nse import corporate_actions as nse
-
         lake_bundle = self._lake_actions_frames()
         if lake_bundle is not None:
             return lake_bundle[1].copy()
@@ -1678,6 +1681,7 @@ class Ticker:
         if get_config().policy == "lake_only":
             return pd.Series(dtype=float, name="Stock Splits")
 
+        from bfinance.nse import corporate_actions as nse
         events, error = self._corporate_actions_events()
         series = nse.splits_from_actions(events)
         # `splits_from_actions` is a pure frame reader and does not invent a market timezone. The
@@ -1719,9 +1723,6 @@ class Ticker:
         corporate-actions request; the other two read the memoised events frame. A failed feed still
         falls back to the archive, which is free.
         """
-        from bfinance.nse import corporate_actions as nse
-        from bfinance.universe import isin_from_archive
-
         from bfinance.config import get_config
         policy = get_config().policy
         if policy != "live_only":
@@ -1733,7 +1734,11 @@ class Ticker:
             except Exception:
                 pass
             if policy == "lake_only":
+                from bfinance.universe import isin_from_archive
                 return isin_from_archive(self.symbol)
+
+        from bfinance.nse import corporate_actions as nse
+        from bfinance.universe import isin_from_archive
 
         events, error = self._corporate_actions_events()
         if error is None:
@@ -1768,8 +1773,6 @@ class Ticker:
         nothing, which a failed request did not observe. Like :attr:`splits`, this property leaves
         the key absent on both paths and lets ``bfinance_actions_source`` say which happened.
         """
-        from bfinance.nse import corporate_actions as nse
-
         lake_bundle = self._lake_actions_frames()
         if lake_bundle is not None:
             return lake_bundle[2].copy()
@@ -1777,6 +1780,7 @@ class Ticker:
         if get_config().policy == "lake_only":
             return CorporateActionsEngine.build_actions()
 
+        from bfinance.nse import corporate_actions as nse
         events, error = self._corporate_actions_events()
         if error is not None:
             frame = nse.empty_actions_frame(self.symbol)
@@ -2567,7 +2571,7 @@ class Ticker:
         - 'pb': Price to Book Value (PBV)
         - 'mcap_sales': Market Cap to Sales multiple
         """
-        return self._run_async(
+        return run_async(
             self.screener_client.get_chart_timeseries(self.symbol, metric=metric, days=days)
         )
 
