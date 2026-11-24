@@ -1526,6 +1526,10 @@ def _default_client() -> MacroClient:
     return _DEFAULT_CLIENT
 
 
+def _client_for(host: str) -> MacroClient:
+    return _default_client() if validate_host(host) == DEFAULT_HOST else MacroClient(host=host)
+
+
 def all_indices(day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
     """Module-level shortcut: every index NSE published for one date.
 
@@ -1536,7 +1540,7 @@ def all_indices(day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
     >>> all_indices("2026-09-25").attrs["bfinance_macro_index_count"]   # doctest: +SKIP
     166
     """
-    return _run_async(MacroClient(host=host).all_indices_async(day))
+    return _run_async(_client_for(host).all_indices_async(day))
 
 
 def index_daily(index: str, day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
@@ -1544,7 +1548,7 @@ def index_daily(index: str, day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
 
     Raises :class:`IndexNotFoundError` for a name the file does not carry.
     """
-    return _run_async(MacroClient(host=host).index_daily_async(index, day))
+    return _run_async(_client_for(host).index_daily_async(index, day))
 
 
 def india_vix(day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
@@ -1555,26 +1559,26 @@ def india_vix(day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
     Close       12.16
     ChangePct   -4.16
     """
-    return _run_async(MacroClient(host=host).india_vix_async(day))
+    return _run_async(_client_for(host).india_vix_async(day))
 
 
 def valuations(day, *, host: str = DEFAULT_HOST) -> pd.DataFrame:
     """Module-level shortcut: P/E, P/B and dividend yield for every index on one date."""
-    return _run_async(MacroClient(host=host).valuations_async(day))
+    return _run_async(_client_for(host).valuations_async(day))
 
 
 def index_range(index: str, start, end, **kwargs) -> pd.DataFrame:
     """Module-level shortcut: one index over a date span."""
-    kwargs.setdefault("host", DEFAULT_HOST)
-    return _run_async(MacroClient(host=kwargs.pop("host")).index_range_async(
+    host = kwargs.pop("host", DEFAULT_HOST)
+    return _run_async(_client_for(host).index_range_async(
         index, start, end, **kwargs
     ))
 
 
 def valuation_series(index: str, start, end, **kwargs) -> pd.DataFrame:
     """Module-level shortcut: P/E, P/B and dividend yield for one index over a date span."""
-    kwargs.setdefault("host", DEFAULT_HOST)
-    return _run_async(MacroClient(host=kwargs.pop("host")).valuation_series_async(
+    host = kwargs.pop("host", DEFAULT_HOST)
+    return _run_async(_client_for(host).valuation_series_async(
         index, start, end, **kwargs
     ))
 

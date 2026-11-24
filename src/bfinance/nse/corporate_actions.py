@@ -1264,8 +1264,9 @@ class CorporateActionsClient:
                 response = await client.get(url, headers=self._headers())
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
-                if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                if attempt >= self.max_retries - 1:
+                    break
+                await asyncio.sleep(0.5 * (2**attempt))
                 continue
 
             if response.status_code in (403, 503) and not blocked_retry_used:
@@ -1289,8 +1290,9 @@ class CorporateActionsClient:
                 last_error = UpstreamServiceError(
                     f"NSE corporate-actions feed returned HTTP {response.status_code} for {url}"
                 )
-                if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                if attempt >= self.max_retries - 1:
+                    break
+                await asyncio.sleep(0.5 * (2**attempt))
                 continue
 
             if response.status_code != 200:
