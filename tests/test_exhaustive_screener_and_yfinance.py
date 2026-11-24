@@ -410,11 +410,13 @@ def test_yfinance_options_derivatives_chain():
 
 
 def test_lake_option_expiry_dates_are_read_from_the_chain(monkeypatch):
-    """The Lake F&O ``ExpiryDate`` guard in ``Ticker.options`` is live, not dead.
+    """The Lake F&O ``ExpiryDate`` route in ``Ticker.options`` is live, not dead.
 
-    v3 reads expiry dates from the lake whenever policy is not ``live_only``. This stub is the
-    committed evidence that the upstream payload carries the ``ExpiryDate`` column: the guard in
-    ``ticker.py`` is exercised here and the dates it derives are asserted. No network.
+    v3 reads expiry dates from the lake whenever policy is not ``live_only``. ``Ticker.options``
+    now asks ``default_lake().option_expiries()`` (p1 Patch 4), which derives the sorted, unique,
+    parseable dates from the chain's ``ExpiryDate`` column. We stub the raw ``option_chain`` frame
+    on a real ``LakeClient`` so the real ``option_expiries`` logic still runs: the payload's
+    duplicate and unparseable rows are exercised, not mocked away. No network.
     """
     import bfinance.lake.client as lake_client
 
@@ -426,12 +428,14 @@ def test_lake_option_expiry_dates_are_read_from_the_chain(monkeypatch):
     )
     asked = []
 
-    class _Lake:
-        def option_chain(self, query, **kwargs):
-            asked.append(query)
-            return chain
+    lake = lake_client.LakeClient()
 
-    monkeypatch.setattr(lake_client, "default_lake", lambda: _Lake())
+    def fake_option_chain(query, **kwargs):
+        asked.append(query)
+        return chain
+
+    monkeypatch.setattr(lake, "option_chain", fake_option_chain)
+    monkeypatch.setattr(lake_client, "default_lake", lambda: lake)
     bf.configure(policy="lake_first")
     try:
         expiries = Ticker("RELIANCE").options

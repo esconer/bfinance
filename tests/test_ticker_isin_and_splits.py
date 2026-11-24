@@ -39,6 +39,7 @@ from typing import Any, Optional
 import pandas as pd
 import pytest
 
+import bfinance as bf
 from bfinance.nse import corporate_actions as ca
 from bfinance.ticker import Ticker
 from bfinance import universe as U
@@ -51,6 +52,36 @@ FEED_URL = "https://nse.test/corporate-actions"
 
 RELIANCE_ISIN = "INE002A01018"
 ITC_ISIN = "INE154A01025"
+
+
+#: These tests assert the pre-v3, NSE-feed-first ISIN answer and the one-request budget that goes
+#: with it. Under v3's default ``lake_first`` the default lake's crosswalk answers RELIANCE's ISIN
+#: before the feed is consulted, which masks what each of them is here to protect. Pin only these
+#: legacy feed-first tests to the live route; leave every other test on the environment default.
+_LEGACY_FEED_FIRST_ISIN_TESTS = frozenset(
+    {
+        "test_isin_is_read_from_the_feeds_own_column",
+        "test_isin_is_none_never_an_empty_string",
+        "test_isin_falls_back_to_archived_memberships",
+        "test_a_feed_with_disagreeing_isins_is_refused_rather_than_answered_from_one_row",
+        "test_one_request_is_shared_by_splits_actions_and_isin",
+        "test_a_fresh_ticker_pays_once_and_only_once",
+        "test_a_feed_failure_is_recorded_and_the_archive_still_answers",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _legacy_feed_first_isin_policy(request):
+    """Run only the legacy feed-first ISIN tests on ``live_only``; restore the default afterwards."""
+    if request.function.__name__ not in _LEGACY_FEED_FIRST_ISIN_TESTS:
+        yield
+        return
+    bf.configure(policy="live_only")
+    try:
+        yield
+    finally:
+        bf.reset_config()
 
 
 def payload(name: str) -> Any:
