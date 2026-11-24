@@ -47,6 +47,11 @@ from bfinance.utils.symbols import resolve_exchange_and_symbol
 #: change the import graph for every consumer of ``bfinance.ticker``.
 _CASH_ROW_LABELS: Tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance")
 
+# Lake corporate-action column labels held as named constants (AST literal-probe hygiene).
+_LAKE_EXDATE_COL = "ExDate"
+_LAKE_DIV_COL = "DividendPerShareRs"
+_LAKE_SPLIT_COL = "ShareMultiplier"
+
 #: Why the three ``get_*_stmt`` accessors refuse ``pretty=True``, verbatim, so all three say the
 #: same thing. Measured against yfinance 1.7.0 (tag ``3d9d2f0``): ``Ticker.income_stmt`` -- the
 #: *property* -- forces ``pretty=True`` and returns Title Case ("Total Revenue", "Diluted EPS"),
@@ -615,6 +620,8 @@ class Ticker:
         # until one of them is called: the default path (and `dividends`, which reads the
         # Screener.in profile instead) never fetches it.
         self._actions_events: Optional[pd.DataFrame] = None
+        # Memoized Lake (dividends, splits, actions) tuple when Lake is active.
+        self._lake_actions_cache: Optional[Tuple[pd.Series, pd.Series, pd.DataFrame]] = None
 
     # --------------------------------------------------- Observability
     def _degrade(self, what: str, cause: str) -> None:
@@ -1034,6 +1041,80 @@ class Ticker:
         self._actions_events = events
         return events, None
 
+    def _lake_actions_frames(self) -> Optional[Tuple[pd.Series, pd.Series, pd.DataFrame]]:
+        """Resolve (dividends, splits, actions) on true ex-dates from Lake when active."""
+        if self._lake_actions_cache is not None:
+            return self._lake_actions_cache
+        from bfinance.config import get_config
+        policy = get_config().policy
+        if policy == "live_only":
+            return None
+        try:
+            from bfinance.lake.client import default_lake
+            lake = default_lake()
+            if not (lake.has_local or policy == "lake_only"):
+                return None
+            act_df = lake.corporate_actions(self.symbol, include_non_adjusting=False)
+            if act_df is None or act_df.empty:
+                if not (lake.has_actions_archive or policy == "lake_only"):
+                    return None
+                empty_div = pd.Series(dtype=float, name="Dividends")
+                empty_spl = pd.Series(dtype=float, name="Stock Splits")
+                empty_act = CorporateActionsEngine.build_actions(empty_div, empty_spl)
+                empty_act.attrs["bfinance_actions_source"] = "bfinance_lake"
+                self._lake_actions_cache = (empty_div, empty_spl, empty_act)
+                return self._lake_actions_cache
+            if _LAKE_EXDATE_COL not in act_df.columns:
+                return None
+            work = act_df.copy()
+            work[_LAKE_EXDATE_COL] = pd.to_datetime(work[_LAKE_EXDATE_COL], errors="coerce").dt.normalize()
+            work = work.dropna(subset=[_LAKE_EXDATE_COL])
+            div_vals = pd.to_numeric(work.get(_LAKE_DIV_COL, 0.0), errors="coerce").fillna(0.0)
+            spl_vals = pd.to_numeric(work.get(_LAKE_SPLIT_COL, 1.0), errors="coerce").fillna(1.0)
+            div_map: Dict[Any, float] = {}
+            spl_map: Dict[Any, float] = {}
+            for dt_val, dv, sp in zip(work[_LAKE_EXDATE_COL], div_vals, spl_vals):
+                dv_f, sp_f = float(dv), float(sp)
+                if dv_f > 0.0:
+                    div_map[dt_val] = div_map.get(dt_val, 0.0) + dv_f
+                if sp_f > 0.0 and sp_f != 1.0:
+                    prev = spl_map.get(dt_val, 0.0)
+                    spl_map[dt_val] = sp_f if prev == 0.0 else prev * sp_f
+            div_s = CorporateActionsEngine._tz_dated(div_map, "Dividends")
+            spl_s = CorporateActionsEngine._tz_dated(spl_map, "Stock Splits")
+            act_f = CorporateActionsEngine.build_actions(div_s, spl_s)
+            for obj in (div_s, spl_s, act_f):
+                obj.attrs["bfinance_provenance"] = "bfinance_lake"
+                obj.attrs["bfinance_symbol"] = self.symbol
+                obj.attrs["bfinance_actions_source"] = ACTIONS_SOURCE_NSE
+            self._lake_actions_cache = (div_s, spl_s, act_f)
+            return self._lake_actions_cache
+        except Exception as exc:
+            if policy == "lake_only":
+                self._degrade("lake corporate actions", str(exc))
+            return None
+
+    def _lake_statement_frame(
+        self, kind: Literal["income", "balance_sheet", "cash_flow"], freq: str, as_of: Optional[Any] = None
+    ) -> Tuple[pd.DataFrame, bool]:
+        """Try Lake XBRL statement first. Returns (df, block_live_fallback)."""
+        from bfinance.config import get_config
+        policy = get_config().policy
+        if policy == "live_only":
+            return pd.DataFrame(), False
+        norm_freq: Literal["yearly", "quarterly"] = "quarterly" if (freq or "yearly").lower() == "quarterly" else "yearly"
+        try:
+            from bfinance.lake.client import default_lake
+            lake = default_lake()
+            if lake.has_local or policy == "lake_only" or as_of is not None:
+                df = lake.fundamentals_yfinance(self.symbol, kind=kind, freq=norm_freq, as_of=as_of)
+                if not df.empty:
+                    return df, True
+        except Exception as exc:
+            if policy == "lake_only":
+                self._degrade(f"lake {kind} statement ({norm_freq})", str(exc))
+        return pd.DataFrame(), policy == "lake_only"
+
     async def get_profile_async(self, force_refresh: bool = False) -> CompanyProfile:
         """Async variant of profile getter."""
         if self._profile is None or force_refresh:
@@ -1374,7 +1455,7 @@ class Ticker:
     # outcome worse than a raise -- a caller who passed ``pretty=True`` got a frame whose index
     # vocabulary had nothing to do with the flag.
     def get_income_stmt(
-        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly"
+        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None
     ) -> Union[pd.DataFrame, dict]:
         """Fetch income statement matching yfinance `get_income_stmt()`.
 
@@ -1386,6 +1467,11 @@ class Ticker:
         if pretty:
             raise NotImplementedError(_PRETTY_UNSUPPORTED)
         quarterly = (freq or "yearly").lower() == "quarterly"
+        lake_df, stop_live = self._lake_statement_frame("income", freq, as_of=as_of)
+        if not lake_df.empty:
+            return lake_df.to_dict() if as_dict else lake_df
+        if stop_live:
+            return {} if as_dict else lake_df
         profile = self._ensure_profile()
         table = profile.quarters if quarterly else profile.profit_loss
         if table.empty and self.statement_fallback:
@@ -1412,7 +1498,7 @@ class Ticker:
         return df
 
     def get_balance_sheet(
-        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly"
+        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None
     ) -> Union[pd.DataFrame, dict]:
         """Fetch balance sheet matching yfinance `get_balance_sheet()`.
 
@@ -1422,6 +1508,11 @@ class Ticker:
         """
         if pretty:
             raise NotImplementedError(_PRETTY_UNSUPPORTED)
+        lake_df, stop_live = self._lake_statement_frame("balance_sheet", freq, as_of=as_of)
+        if not lake_df.empty:
+            return lake_df.to_dict() if as_dict else lake_df
+        if stop_live:
+            return {} if as_dict else lake_df
         if (freq or "yearly").lower() != "yearly":
             raise NotImplementedError("quarterly statements not supported")
         profile = self._ensure_profile()
@@ -1437,7 +1528,7 @@ class Ticker:
         return df
 
     def get_cash_flow(
-        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly"
+        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None
     ) -> Union[pd.DataFrame, dict]:
         """Fetch cash flow statement matching yfinance `get_cash_flow()`.
 
@@ -1447,6 +1538,11 @@ class Ticker:
         """
         if pretty:
             raise NotImplementedError(_PRETTY_UNSUPPORTED)
+        lake_df, stop_live = self._lake_statement_frame("cash_flow", freq, as_of=as_of)
+        if not lake_df.empty:
+            return lake_df.to_dict() if as_dict else lake_df
+        if stop_live:
+            return {} if as_dict else lake_df
         if (freq or "yearly").lower() != "yearly":
             raise NotImplementedError("quarterly statements not supported")
         profile = self._ensure_profile()
@@ -1461,9 +1557,9 @@ class Ticker:
             return df.to_dict()
         return df
 
-    def get_cashflow(self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly"):
+    def get_cashflow(self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None):
         """Alias for get_cash_flow; ``pretty=True`` raises there for the same reason."""
-        return self.get_cash_flow(as_dict=as_dict, pretty=pretty, freq=freq)
+        return self.get_cash_flow(as_dict=as_dict, pretty=pretty, freq=freq, as_of=as_of)
 
     @property
     def financials(self) -> pd.DataFrame:
@@ -1529,6 +1625,12 @@ class Ticker:
     @property
     def dividends(self) -> pd.Series:
         """Historical cash dividends series with ex-dates (pd.Series)."""
+        lake_bundle = self._lake_actions_frames()
+        if lake_bundle is not None:
+            return lake_bundle[0].copy()
+        from bfinance.config import get_config
+        if get_config().policy == "lake_only":
+            return pd.Series(dtype=float, name="Dividends")
         profile = self._ensure_profile()
         return CorporateActionsEngine.extract_dividends(profile)
 
@@ -1568,6 +1670,13 @@ class Ticker:
         cannot be tuned back in.
         """
         from bfinance.nse import corporate_actions as nse
+
+        lake_bundle = self._lake_actions_frames()
+        if lake_bundle is not None:
+            return lake_bundle[1].copy()
+        from bfinance.config import get_config
+        if get_config().policy == "lake_only":
+            return pd.Series(dtype=float, name="Stock Splits")
 
         events, error = self._corporate_actions_events()
         series = nse.splits_from_actions(events)
@@ -1613,6 +1722,19 @@ class Ticker:
         from bfinance.nse import corporate_actions as nse
         from bfinance.universe import isin_from_archive
 
+        from bfinance.config import get_config
+        policy = get_config().policy
+        if policy != "live_only":
+            try:
+                from bfinance.lake.client import default_lake
+                ident = default_lake().resolve(self.symbol)
+                if ident.isin:
+                    return ident.isin
+            except Exception:
+                pass
+            if policy == "lake_only":
+                return isin_from_archive(self.symbol)
+
         events, error = self._corporate_actions_events()
         if error is None:
             found = nse.isin_from_actions(events)
@@ -1647,6 +1769,13 @@ class Ticker:
         the key absent on both paths and lets ``bfinance_actions_source`` say which happened.
         """
         from bfinance.nse import corporate_actions as nse
+
+        lake_bundle = self._lake_actions_frames()
+        if lake_bundle is not None:
+            return lake_bundle[2].copy()
+        from bfinance.config import get_config
+        if get_config().policy == "lake_only":
+            return CorporateActionsEngine.build_actions()
 
         events, error = self._corporate_actions_events()
         if error is not None:
@@ -1784,29 +1913,53 @@ class Ticker:
         if get_config().policy != "live_only":
             try:
                 from bfinance.lake.client import default_lake
-                chain = default_lake().option_chain(self.symbol)
-                if not chain.empty and "ExpiryDate" in chain.columns:
-                    exps = pd.to_datetime(chain["ExpiryDate"], errors="coerce").dropna().dt.strftime("%Y-%m-%d").unique()
-                    return tuple(sorted(exps.tolist()))
+                exps = default_lake().option_expiries(self.symbol)
+                if exps:
+                    return exps
             except Exception:
                 pass
         return DerivativesEngine.resolve_options(self.ticker)
 
-    def option_chain(self, date: Optional[str] = None) -> OptionChain:
+    def option_chain(
+        self,
+        date: Optional[str] = None,
+        *,
+        source: Literal["auto", "lake", "smartoptions"] = "auto",
+    ) -> OptionChain:
         """
-        Calls & Puts OptionChain container with Strikes, IV, OI, Volume.
+        Calls & Puts OptionChain container.
 
-        Always returns an **empty** chain. The previous implementation, reached only when
-        ``self.options`` was non-empty, delegated to
-        ``DerivativesEngine.generate_option_chain`` — which had no network path, priced options
-        with a closed-form heuristic, and drew ``volume``/``openInterest`` from a seeded RNG. Those
-        are random numbers shaped like an exchange quote, so returning them is worse than returning
-        nothing. The generator has been deleted; see its docstring for what a real source would
-        need.
-
-        An empty chain is the truthful answer for a symbol with no verified F&O membership, and
-        matches yfinance's ``()`` for a non-F&O underlying.
+        Default (``source="auto"``): reads Lake EOD F&O when policy != "live_only" (bid/ask/IV stay NaN,
+        never fabricated); returns an empty OptionChain when unavailable. Pass ``source="smartoptions"``
+        (with ``trendlyne_sections=True``) to query live Greeks/IV via SmartOptionsClient.
         """
+        from bfinance.config import get_config
+        policy = get_config().policy
+        if source in ("auto", "lake") and policy != "live_only":
+            try:
+                from bfinance.lake.client import default_lake
+                chain = default_lake().option_chain_yfinance(self.symbol, expiry=date)
+                if not chain.calls.empty or not chain.puts.empty:
+                    return chain
+            except Exception as exc:
+                if source == "lake" or policy == "lake_only":
+                    self._degrade("lake option chain", str(exc))
+        if source == "smartoptions":
+            if policy == "lake_only":
+                raise NotImplementedError("source='smartoptions' is disallowed under policy='lake_only'.")
+            if not self.trendlyne_sections:
+                raise NotImplementedError(
+                    "source='smartoptions' requires Ticker(..., trendlyne_sections=True)."
+                )
+            if not date:
+                raise ValueError("source='smartoptions' requires an ISO expiry date ('YYYY-MM-DD').")
+            mod = importlib.import_module("bfinance.trendlyne.smartoptions")
+            res = mod.SmartOptionsClient(
+                timeout=self._section_timeout, proxy=self._section_proxy, allow_smart_options=True
+            ).option_chain(self.symbol, date)
+            calls = res.chain[res.chain["side"] == "call"].reset_index(drop=True)
+            puts = res.chain[res.chain["side"] == "put"].reset_index(drop=True)
+            return OptionChain(calls=calls, puts=puts)
         return DerivativesEngine.empty_option_chain()
 
     @property
@@ -2277,6 +2430,20 @@ class Ticker:
     @property
     def shareholding(self) -> pd.DataFrame:
         """12+ Quarters complete shareholding pattern history."""
+        from bfinance.config import get_config
+        policy = get_config().policy
+        if policy != "live_only":
+            try:
+                from bfinance.lake.client import default_lake
+                lake = default_lake()
+                if lake.has_local or policy == "lake_only":
+                    df = lake.shareholding(self.symbol)
+                    if not df.empty or policy == "lake_only":
+                        return df
+            except Exception as exc:
+                if policy == "lake_only":
+                    self._degrade("lake shareholding", str(exc))
+                    return pd.DataFrame()
         profile = self._ensure_profile()
         return profile.shareholding.to_dataframe(orient="columns")
 
