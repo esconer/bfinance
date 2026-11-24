@@ -52,6 +52,105 @@ _C_ADJCLOSE = "Adj Close"
 _C_PERIODEND = "PeriodEnd"
 _C_FILINGDATE = "FilingDate"
 _C_EXPIRYDATE = "ExpiryDate"
+_C_INDEXNAME = "IndexName"
+_C_INDEX = "Index"
+_C_TRI = "TRI"
+_C_TRICLOSE = "TRIClose"
+_C_TOTALRETURN = "TotalReturn"
+_C_DATE = "Date"
+_C_CLOSE = "Close"
+_C_SCHEMECODE = "SchemeCode"
+_C_SCHEMENAME = "SchemeName"
+_C_AMC = "AMC"
+_C_CATEGORY = "Category"
+_C_NAV = "NAV"
+_C_SYMBOL = "Symbol"
+_C_SYMBOL_L = "symbol"
+_C_NATURE = "NatureOfReport"
+_C_PERIODTYPE = "PeriodType"
+_C_OPTIONTYPE = "OptionType"
+_C_STRIKE = "StrikePrice"
+_C_LTP = "Last"
+_C_OI = "OpenInterest"
+_C_VOLUME = "Volume"
+_C_CHG = "Change"
+_C_PCHG = "PctChange"
+_C_CONTRACT = "ContractSymbol"
+_C_QUARTER = "QuarterEnd"
+_C_ASOF = "AsOfDate"
+
+# Standard NSE index names used for factor_returns()
+_FACTOR_MKT_INDEX = "NIFTY 500"
+_FACTOR_RF_INDEX = "NIFTY 1D RATE INDEX"
+_FACTOR_VIX_INDEX = "INDIA VIX"
+_FACTOR_SMALL_INDEX = "NIFTY SMALLCAP 250"
+_FACTOR_LARGE_INDEX = "NIFTY 50"
+_FACTOR_SECTORS: Dict[str, str] = {
+    "SEC_BANK": "NIFTY BANK",
+    "SEC_IT": "NIFTY IT",
+    "SEC_PHARMA": "NIFTY PHARMA",
+    "SEC_FMCG": "NIFTY FMCG",
+    "SEC_AUTO": "NIFTY AUTO",
+    "SEC_METAL": "NIFTY METAL",
+    "SEC_ENERGY": "NIFTY ENERGY",
+    "SEC_REALTY": "NIFTY REALTY",
+}
+
+# Ind-AS XBRL wide-column -> (statement_kind, yfinance_label, is_crore)
+_XBRL_FIELD_MAP: Dict[str, Tuple[str, str, bool]] = {
+    # Income statement
+    "Revenue_Cr": ("income", "Total Revenue", True),
+    "RevenueFromOperations_Cr": ("income", "Total Revenue", True),
+    "Sales_Cr": ("income", "Total Revenue", True),
+    "TotalIncome_Cr": ("income", "Total Income", True),
+    "OtherIncome_Cr": ("income", "Other Income Non Operating", True),
+    "Expenses_Cr": ("income", "Total Expenses", True),
+    "TotalExpenses_Cr": ("income", "Total Expenses", True),
+    "OperatingProfit_Cr": ("income", "Operating Income", True),
+    "EBITDA_Cr": ("income", "EBITDA", True),
+    "Depreciation_Cr": ("income", "Depreciation And Amortization", True),
+    "Interest_Cr": ("income", "Interest Expense", True),
+    "FinanceCosts_Cr": ("income", "Interest Expense", True),
+    "PBT_Cr": ("income", "Pretax Income", True),
+    "Tax_Cr": ("income", "Tax Provision", True),
+    "PAT_Cr": ("income", "Net Income", True),
+    "NetProfit_Cr": ("income", "Net Income", True),
+    "DilutedEPS": ("income", "Diluted EPS", False),
+    "BasicEPS": ("income", "Basic EPS", False),
+    "EPS": ("income", "Diluted EPS", False),
+    # Balance sheet
+    "EquityCapital_Cr": ("balance_sheet", "Common Stock", True),
+    "ShareCapital_Cr": ("balance_sheet", "Common Stock", True),
+    "Reserves_Cr": ("balance_sheet", "Retained Earnings", True),
+    "TotalEquity_Cr": ("balance_sheet", "Stockholders Equity", True),
+    "TotalBorrowings_Cr": ("balance_sheet", "Total Debt", True),
+    "Borrowings_Cr": ("balance_sheet", "Total Debt", True),
+    "TotalLiabilities_Cr": ("balance_sheet", "Total Liabilities", True),
+    "FixedAssets_Cr": ("balance_sheet", "Net PPE", True),
+    "CWIP_Cr": ("balance_sheet", "Capital Work In Progress", True),
+    "Investments_Cr": ("balance_sheet", "Investments And Advances", True),
+    "TotalCashAndBank_Cr": ("balance_sheet", "Cash And Cash Equivalents", True),
+    "CashAndBank_Cr": ("balance_sheet", "Cash And Cash Equivalents", True),
+    "CurrentAssets_Cr": ("balance_sheet", "Current Assets", True),
+    "CurrentLiabilities_Cr": ("balance_sheet", "Current Liabilities", True),
+    "TotalAssets_Cr": ("balance_sheet", "Total Assets", True),
+    # Cash flow
+    "CFO_Cr": ("cash_flow", "Operating Cash Flow", True),
+    "CFI_Cr": ("cash_flow", "Investing Cash Flow", True),
+    "CFF_Cr": ("cash_flow", "Financing Cash Flow", True),
+    "Capex_Cr": ("cash_flow", "Capital Expenditure", True),
+    "FCF_Cr": ("cash_flow", "Free Cash Flow", True),
+    "NetCashFlow_Cr": ("cash_flow", "Net Cash Flow", True),
+}
+
+
+def _first_col(df: pd.DataFrame, candidates: Sequence[str]) -> Optional[str]:
+    lookup = {str(c).lower(): str(c) for c in df.columns}
+    for cand in candidates:
+        hit = lookup.get(cand.lower())
+        if hit is not None:
+            return hit
+    return None
 
 
 @dataclass(frozen=True)
@@ -228,6 +327,7 @@ class LakeClient:
         self._cdn_urls: Dict[str, Tuple[float, str]] = {}
         self._remote_index: Dict[str, Optional[dict]] = {}
         self._remote_dossiers: Dict[str, Dict[str, pd.DataFrame]] = {}
+        self._remote_tables: Dict[str, pd.DataFrame] = {}
 
     @property
     def _http(self) -> httpx.Client:
@@ -280,6 +380,7 @@ class LakeClient:
             self._bse_actions = None
             self._remote_index.clear()
             self._remote_dossiers.clear()
+            self._remote_tables.clear()
             if self._duck is not None:
                 try:
                     self._duck.close()
@@ -517,6 +618,29 @@ class LakeClient:
             raise UpstreamServiceError(f"Lake pack fetch failed (HTTP {r.status_code}) for {pack_name}")
         return pd.read_parquet(io.BytesIO(r.content))
 
+    def _read_table(self, rel_path: str, filters: Optional[list] = None) -> pd.DataFrame:
+        """Read a Parquet artifact from local lake_dir or lazily over HTTPS (URL-agnostic)."""
+        if self.has_local and self.lake_dir is not None:
+            return self._read_parquet_safe(self.lake_dir / rel_path, filters=filters)
+        if not self.lake_url:
+            return pd.DataFrame()
+        with self._lock:
+            cached = self._remote_tables.get(rel_path)
+        if cached is not None:
+            return cached.copy()
+        _require_pyarrow()
+        asset_name = rel_path.replace("/", "__")
+        cdn = self._resolve_cdn_url(asset_name)
+        if not cdn:
+            return pd.DataFrame()
+        r = self._http.get(cdn, follow_redirects=True)
+        if r.status_code != 200:
+            return pd.DataFrame()
+        df = pd.read_parquet(io.BytesIO(r.content))
+        with self._lock:
+            self._remote_tables[rel_path] = df
+        return df.copy()
+
     # ------------------------------------------------------------ History & Actions
 
     def _load_local_actions(self, exchange: str) -> pd.DataFrame:
@@ -751,6 +875,709 @@ class LakeClient:
         exps = pd.to_datetime(chain[_C_EXPIRYDATE], errors="coerce").dropna().dt.strftime("%Y-%m-%d").unique()
         return tuple(sorted(exps.tolist()))
 
+    def option_chain_yfinance(
+        self,
+        query: Union[str, int],
+        *,
+        expiry: Optional[Union[str, date]] = None,
+        trade_date: Optional[Union[str, date]] = None,
+    ):
+        """Convert Lake EOD F&O rows into a yfinance OptionChain(calls, puts).
+
+        Unmeasured fields in NSE F&O Bhavcopy (bid, ask, impliedVolatility) stay NaN — never 0.0.
+        """
+        from bfinance.market.derivatives import DerivativesEngine, YF_CHAIN_COLUMNS
+        from bfinance.models.options import OptionChain
+
+        exp_arg = expiry
+        if exp_arg is None:
+            exps = self.option_expiries(query, trade_date=trade_date)
+            if not exps:
+                return DerivativesEngine.empty_option_chain()
+            exp_arg = exps[0]
+
+        raw = self.option_chain(query, trade_date=trade_date, expiry=exp_arg)
+        if raw.empty:
+            return DerivativesEngine.empty_option_chain()
+
+        opt_col = _first_col(raw, (_C_OPTIONTYPE, "OptnTp", "OPTION_TYP"))
+        strike_col = _first_col(raw, (_C_STRIKE, "StrkPric", "STRIKE_PR"))
+        if opt_col is None or strike_col is None:
+            return DerivativesEngine.empty_option_chain()
+
+        last_col = _first_col(raw, (_C_CLOSE, _C_LTP, "ClsPric", "LastPric"))
+        vol_col = _first_col(raw, (_C_VOLUME, "TtlTradgVol", "Contracts"))
+        oi_col = _first_col(raw, (_C_OI, "OpnIntrst", "OPEN_INT"))
+        chg_col = _first_col(raw, (_C_CHG, "Chg"))
+        pchg_col = _first_col(raw, (_C_PCHG, "PctChg"))
+        contract_col = _first_col(raw, (_C_CONTRACT, "FinInstrmNm"))
+        und_col = _first_col(raw, ("Underlying", "UndrlygPric", "Spot"))
+
+        ident = self.resolve(query)
+        exp_str = pd.Timestamp(exp_arg).strftime("%Y%m%d")
+
+        def _build_side(side_code: str) -> pd.DataFrame:
+            mask = raw[opt_col].astype(str).str.strip().str.upper().isin(
+                {"CE", "C", "CALL"} if side_code == "CE" else {"PE", "P", "PUT"}
+            )
+            sub = raw.loc[mask].copy()
+            if sub.empty:
+                return pd.DataFrame({c: pd.Series(dtype=float) for c in YF_CHAIN_COLUMNS})
+            strikes = pd.to_numeric(sub[strike_col], errors="coerce")
+            out = pd.DataFrame(index=sub.index)
+            if contract_col is not None:
+                out["contractSymbol"] = sub[contract_col].astype(str)
+            else:
+                out["contractSymbol"] = [
+                    f"{ident.symbol}{exp_str}{side_code}{s:g}" if pd.notna(s) else ""
+                    for s in strikes
+                ]
+            out["strike"] = strikes
+            out["lastPrice"] = pd.to_numeric(sub[last_col], errors="coerce") if last_col else np.nan
+            out["bid"] = np.nan
+            out["ask"] = np.nan
+            out["change"] = pd.to_numeric(sub[chg_col], errors="coerce") if chg_col else np.nan
+            out["percentChange"] = pd.to_numeric(sub[pchg_col], errors="coerce") if pchg_col else np.nan
+            out["volume"] = pd.to_numeric(sub[vol_col], errors="coerce") if vol_col else np.nan
+            out["openInterest"] = pd.to_numeric(sub[oi_col], errors="coerce") if oi_col else np.nan
+            out["impliedVolatility"] = np.nan
+            if und_col is not None:
+                spot = pd.to_numeric(sub[und_col], errors="coerce")
+                out["inTheMoney"] = (spot > strikes) if side_code == "CE" else (spot < strikes)
+            else:
+                out["inTheMoney"] = pd.NA
+            out["contractSize"] = "REGULAR"
+            out["currency"] = "INR"
+            out = out.sort_values("strike", kind="stable").reset_index(drop=True)
+            out.attrs["bfinance_provenance"] = "bfinance_lake_fo"
+            out.attrs["bfinance_symbol"] = ident.symbol
+            out.attrs["bfinance_expiry"] = str(pd.Timestamp(exp_arg).date())
+            return out[YF_CHAIN_COLUMNS]
+
+        return OptionChain(calls=_build_side("CE"), puts=_build_side("PE"))
+
+    def fundamentals_yfinance(
+        self,
+        query: Union[str, int],
+        *,
+        kind: Literal["income", "balance_sheet", "cash_flow"] = "income",
+        freq: Literal["yearly", "quarterly"] = "yearly",
+        basis: Literal["consolidated", "standalone"] = "consolidated",
+        as_of: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """Pivot Lake Ind-AS XBRL fundamentals into yfinance shape (Metrics x newest-first DatetimeIndex)."""
+        want_pt = "Annual" if freq == "yearly" else "Quarterly"
+        df = self.fundamentals(query, period_type=want_pt, as_of=as_of)
+        if df.empty or _C_PERIODEND not in df.columns:
+            return pd.DataFrame()
+
+        chosen_basis = basis
+        if _C_NATURE in df.columns:
+            nat = df[_C_NATURE].astype(str).str.strip().str.lower()
+            sub = df[nat == basis]
+            if sub.empty:
+                alt = "standalone" if basis == "consolidated" else "consolidated"
+                sub = df[nat == alt]
+                if not sub.empty:
+                    chosen_basis = alt
+            if not sub.empty:
+                df = sub.copy()
+
+        df = df.copy()
+        df["_pe_dt"] = pd.to_datetime(df[_C_PERIODEND], format="mixed", dayfirst=True, errors="coerce")
+        df = df.dropna(subset=["_pe_dt"])
+        if df.empty:
+            return pd.DataFrame()
+        # Keep the latest filing for each PeriodEnd
+        if _C_FILINGDATE in df.columns:
+            df["_fd_dt"] = pd.to_datetime(df[_C_FILINGDATE], format="mixed", dayfirst=True, errors="coerce")
+            df = df.sort_values(["_pe_dt", "_fd_dt"]).drop_duplicates(subset=["_pe_dt"], keep="last")
+        else:
+            df = df.sort_values("_pe_dt").drop_duplicates(subset=["_pe_dt"], keep="last")
+        df = df.sort_values("_pe_dt", ascending=False)
+
+        dates = pd.DatetimeIndex(df["_pe_dt"].to_numpy())
+        rows: Dict[str, np.ndarray] = {}
+        for col_name, (col_kind, yf_label, is_cr) in _XBRL_FIELD_MAP.items():
+            if col_kind != kind or col_name not in df.columns:
+                continue
+            vals = pd.to_numeric(df[col_name], errors="coerce").to_numpy(dtype=float)
+            if np.isnan(vals).all():
+                continue
+            if is_cr:
+                vals = vals * 1e7
+            if yf_label not in rows:
+                rows[yf_label] = vals
+            else:
+                # Coalesce alias columns without overwriting populated cells
+                existing = rows[yf_label]
+                rows[yf_label] = np.where(np.isnan(existing), vals, existing)
+
+        if not rows:
+            return pd.DataFrame()
+        out = pd.DataFrame(rows, index=dates).T
+        out.attrs["bfinance_provenance"] = "bfinance_lake_xbrl"
+        out.attrs["bfinance_statements_provider"] = "lake-xbrl"
+        out.attrs["bfinance_statements_basis"] = chosen_basis
+        out.attrs["bfinance_statements_basis_requested"] = basis
+        out.attrs["bfinance_statements_basis_mismatch"] = chosen_basis != basis
+        if as_of is not None:
+            out.attrs["bfinance_as_of"] = str(pd.Timestamp(as_of).date())
+        return out
+
+    # ------------------------------------------------------------ Quant Panels, Indices, Factors, MFs
+
+    def _index_constituent_symbols(self, index_name: str) -> List[str]:
+        wanted = str(index_name).strip().upper()
+        for rel in ("indices/index_constituents_live.parquet", "universe/nifty_constituents_pit.parquet"):
+            df = self._read_table(rel)
+            if df.empty:
+                continue
+            idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name", "IndexKey"))
+            sym_col = _first_col(df, (_C_SYMBOL, _C_SYMBOL_L, "Ticker"))
+            if idx_col is None or sym_col is None:
+                continue
+            sub = df[df[idx_col].astype(str).str.strip().str.upper() == wanted]
+            if sub.empty:
+                continue
+            date_col = _first_col(sub, (_C_DATE, _C_ASOF, "EffectiveDate"))
+            if date_col is not None:
+                dts = pd.to_datetime(sub[date_col], errors="coerce")
+                if dts.notna().any():
+                    sub = sub[dts == dts.max()]
+            syms = sorted({str(s).strip().upper() for s in sub[sym_col].dropna() if str(s).strip()})
+            if syms:
+                return syms
+        return []
+
+    def panel(
+        self,
+        queries_or_index: Union[str, Sequence[Union[str, int]]],
+        *,
+        field: str = "Adj Close",
+        mode: PriceMode = "total_return",
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        exchange: Optional[str] = None,
+    ) -> pd.DataFrame:
+        """Return a vectorized 2D Date x Symbol matrix for portfolio optimization & risk engines."""
+        if isinstance(queries_or_index, str):
+            symbols: Sequence[Union[str, int]] = self._index_constituent_symbols(queries_or_index)
+            if not symbols:
+                symbols = [queries_or_index]
+        else:
+            symbols = list(queries_or_index)
+
+        series_map: Dict[str, pd.Series] = {}
+        missing: List[str] = []
+        for q in symbols:
+            ident = self.resolve(q)
+            hist = self.history(q, start=start, end=end, exchange=exchange, mode=mode)
+            if hist.empty:
+                missing.append(str(q))
+                continue
+            col = _first_col(hist, (field,))
+            if col is None:
+                missing.append(str(q))
+                continue
+            series_map[ident.symbol] = pd.to_numeric(hist[col], errors="coerce")
+
+        if not series_map:
+            out = pd.DataFrame(index=pd.DatetimeIndex([], name="Date"))
+        else:
+            out = pd.concat(series_map, axis=1).sort_index()
+            out.index.name = "Date"
+        out.attrs["bfinance_provenance"] = "bfinance_lake_local" if self.has_local else "bfinance_lake_remote"
+        out.attrs["bfinance_panel_field"] = field
+        out.attrs["bfinance_missing_symbols"] = missing
+        out.attrs["price_basis"] = (
+            "as_traded" if mode == "raw" else ("as_traded_share_count_adjusted" if mode == "split_adjusted" else "total_return")
+        )
+        return out
+
+    def index_history(
+        self,
+        index_name: str = "NIFTY 50",
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """30Y Indian index OHLC + TRI + P/E, P/B, DivYield + India VIX + Nifty 1D Rate Index."""
+        df = self._read_table("indices/nifty_30y_ohlc_tri_pe.parquet")
+        if df.empty:
+            return pd.DataFrame()
+        idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name"))
+        date_col = _first_col(df, (_C_DATE, "IndexDate"))
+        if idx_col is None or date_col is None:
+            return pd.DataFrame()
+        wanted = str(index_name).strip().upper()
+        sub = df[df[idx_col].astype(str).str.strip().str.upper() == wanted].copy()
+        if sub.empty:
+            return pd.DataFrame()
+        sub[date_col] = pd.to_datetime(sub[date_col], errors="coerce").dt.normalize()
+        sub = sub.dropna(subset=[date_col]).sort_values(date_col).drop_duplicates(subset=[date_col], keep="last")
+        if start is not None:
+            sub = sub[sub[date_col] >= pd.Timestamp(start).normalize()]
+        if end is not None:
+            sub = sub[sub[date_col] <= pd.Timestamp(end).normalize()]
+        out = sub.set_index(date_col)
+        out.index = pd.DatetimeIndex(out.index, name="Date")
+        out.attrs["bfinance_provenance"] = "bfinance_lake_indices"
+        out.attrs["bfinance_index_name"] = wanted
+        return out
+
+    def factor_returns(
+        self,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """Daily Indian equity factor returns: MKT (Nifty 500 TRI), RF (1D Rate), MKT_RF, SMB, 8 sectors, INDIA_VIX.
+
+        Missing indices are never filled with 0.0; omitted factors are recorded in attrs['bfinance_missing_factors'].
+        """
+        df = self._read_table("indices/nifty_30y_ohlc_tri_pe.parquet")
+        if df.empty:
+            return pd.DataFrame()
+        idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name"))
+        date_col = _first_col(df, (_C_DATE, "IndexDate"))
+        tri_col = _first_col(df, (_C_TRI, _C_TRICLOSE, _C_TOTALRETURN))
+        close_col = _first_col(df, (_C_CLOSE, "CloseIndexValue", "ClosingIndexValue"))
+        if idx_col is None or date_col is None or (tri_col is None and close_col is None):
+            return pd.DataFrame()
+
+        work = df.copy()
+        work[date_col] = pd.to_datetime(work[date_col], errors="coerce").dt.normalize()
+        work["_idx_u"] = work[idx_col].astype(str).str.strip().str.upper()
+        work = work.dropna(subset=[date_col])
+        if start is not None:
+            # Include a small lookback so the first return on `start` is defined
+            work = work[work[date_col] >= pd.Timestamp(start).normalize() - pd.Timedelta(days=10)]
+        if end is not None:
+            work = work[work[date_col] <= pd.Timestamp(end).normalize()]
+
+        basis_used: Dict[str, str] = {}
+        missing_factors: List[str] = []
+
+        def _extract_level(name: str, *, prefer_tri: bool = True) -> Optional[pd.Series]:
+            sub = work[work["_idx_u"] == name].sort_values(date_col).drop_duplicates(subset=[date_col], keep="last")
+            if sub.empty:
+                return None
+            if prefer_tri and tri_col is not None:
+                s = pd.to_numeric(sub[tri_col], errors="coerce")
+                if s.notna().any():
+                    basis_used[name] = "TRI"
+                    return pd.Series(s.to_numpy(), index=pd.DatetimeIndex(sub[date_col], name="Date"))
+            if close_col is not None:
+                s = pd.to_numeric(sub[close_col], errors="coerce")
+                if s.notna().any():
+                    basis_used[name] = "Close"
+                    return pd.Series(s.to_numpy(), index=pd.DatetimeIndex(sub[date_col], name="Date"))
+            return None
+
+        def _daily_ret(name: str, *, prefer_tri: bool = True) -> Optional[pd.Series]:
+            lvl = _extract_level(name, prefer_tri=prefer_tri)
+            if lvl is None:
+                return None
+            return lvl.pct_change()
+
+        cols: Dict[str, pd.Series] = {}
+        mkt = _daily_ret(_FACTOR_MKT_INDEX)
+        if mkt is not None:
+            cols["MKT"] = mkt
+        else:
+            missing_factors.append("MKT")
+
+        rf = _daily_ret(_FACTOR_RF_INDEX, prefer_tri=False)
+        if rf is not None:
+            cols["RF"] = rf
+        else:
+            missing_factors.append("RF")
+
+        if mkt is not None and rf is not None:
+            cols["MKT_RF"] = mkt.sub(rf)
+        else:
+            missing_factors.append("MKT_RF")
+
+        small = _daily_ret(_FACTOR_SMALL_INDEX)
+        large = _daily_ret(_FACTOR_LARGE_INDEX)
+        if small is not None and large is not None:
+            cols["SMB"] = small.sub(large)
+        else:
+            missing_factors.append("SMB")
+
+        for factor_key, idx_name in _FACTOR_SECTORS.items():
+            sec_ret = _daily_ret(idx_name)
+            if sec_ret is None:
+                missing_factors.append(factor_key)
+                continue
+            cols[factor_key] = sec_ret.sub(rf) if rf is not None else sec_ret
+
+        vix_lvl = _extract_level(_FACTOR_VIX_INDEX, prefer_tri=False)
+        if vix_lvl is not None:
+            cols["INDIA_VIX"] = vix_lvl
+        else:
+            missing_factors.append("INDIA_VIX")
+
+        if not cols:
+            return pd.DataFrame(index=pd.DatetimeIndex([], name="Date"))
+
+        out = pd.DataFrame(cols).sort_index()
+        out.index.name = "Date"
+        if start is not None:
+            out = out[out.index >= pd.Timestamp(start).normalize()]
+        if end is not None:
+            out = out[out.index <= pd.Timestamp(end).normalize()]
+        out = out.dropna(how="all")
+        out.attrs["bfinance_provenance"] = "bfinance_lake_factors"
+        out.attrs["bfinance_factor_basis"] = basis_used
+        out.attrs["bfinance_missing_factors"] = missing_factors
+        return out
+
+    def mutual_fund(
+        self,
+        scheme_code: Union[str, int],
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """AMFI Mutual Fund NAV history indexed by Date for one SchemeCode."""
+        code_str = str(scheme_code).strip()
+        if not code_str:
+            raise ValueError("scheme_code must be non-empty")
+        s_dt = pd.Timestamp(start).normalize() if start else pd.Timestamp("2006-01-01")
+        e_dt = pd.Timestamp(end).normalize() if end else pd.Timestamp.now().normalize()
+
+        frames: List[pd.DataFrame] = []
+        if self.has_local and self.lake_dir is not None:
+            mf_dir = self.lake_dir / "mutual_funds"
+            if mf_dir.exists():
+                for yr in range(s_dt.year, e_dt.year + 1):
+                    p = mf_dir / f"amfi_nav_{yr}.parquet"
+                    if not p.exists():
+                        continue
+                    sub = self._read_parquet_safe(p, filters=[(_C_SCHEMECODE, "==", code_str)])
+                    if sub.empty and code_str.isdigit():
+                        sub = self._read_parquet_safe(p, filters=[(_C_SCHEMECODE, "==", int(code_str))])
+                    if not sub.empty:
+                        frames.append(sub)
+        elif self.lake_url:
+            for yr in range(max(s_dt.year, e_dt.year - 5), e_dt.year + 1):
+                sub = self._read_table(f"mutual_funds/amfi_nav_{yr}.parquet")
+                if sub.empty:
+                    continue
+                sc_col = _first_col(sub, (_C_SCHEMECODE, "scheme_code"))
+                if sc_col is not None:
+                    m = sub[sub[sc_col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip() == code_str]
+                    if not m.empty:
+                        frames.append(m)
+
+        if not frames:
+            return pd.DataFrame()
+        df = pd.concat(frames, ignore_index=True)
+        date_col = _first_col(df, (_C_DATE, "NavDate"))
+        if date_col is None:
+            return pd.DataFrame()
+        df[date_col] = pd.to_datetime(df[date_col], errors="coerce").dt.normalize()
+        df = df.dropna(subset=[date_col])
+        df = df[(df[date_col] >= s_dt) & (df[date_col] <= e_dt)]
+        df = df.sort_values(date_col).drop_duplicates(subset=[date_col], keep="last")
+        nav_col = _first_col(df, (_C_NAV, "NetAssetValue"))
+        if nav_col is not None:
+            df[nav_col] = pd.to_numeric(df[nav_col], errors="coerce")
+        out = df.set_index(date_col)
+        out.index = pd.DatetimeIndex(out.index, name="Date")
+        out.attrs["bfinance_provenance"] = "bfinance_lake_amfi"
+        out.attrs["bfinance_scheme_code"] = code_str
+        return out
+
+    def mutual_funds(
+        self,
+        *,
+        search: Optional[str] = None,
+        category: Optional[str] = None,
+        amc: Optional[str] = None,
+        limit: int = 50,
+    ) -> pd.DataFrame:
+        """Search latest AMFI mutual fund scheme catalog from the newest amfi_nav_YYYY partition."""
+        df = pd.DataFrame()
+        if self.has_local and self.lake_dir is not None:
+            files = sorted((self.lake_dir / "mutual_funds").glob("amfi_nav_*.parquet"))
+            if files:
+                df = self._read_parquet_safe(files[-1])
+        elif self.lake_url:
+            for yr in (date.today().year, date.today().year - 1):
+                df = self._read_table(f"mutual_funds/amfi_nav_{yr}.parquet")
+                if not df.empty:
+                    break
+        if df.empty:
+            return pd.DataFrame()
+
+        sc_col = _first_col(df, (_C_SCHEMECODE, "scheme_code"))
+        date_col = _first_col(df, (_C_DATE, "NavDate"))
+        if sc_col is None:
+            return pd.DataFrame()
+        if date_col is not None:
+            df = df.copy()
+            df[date_col] = pd.to_datetime(df[date_col], errors="coerce")
+            df = df.sort_values(date_col).drop_duplicates(subset=[sc_col], keep="last")
+        else:
+            df = df.drop_duplicates(subset=[sc_col], keep="last")
+
+        name_col = _first_col(df, (_C_SCHEMENAME, "scheme_name"))
+        cat_col = _first_col(df, (_C_CATEGORY, "SchemeCategory"))
+        amc_col = _first_col(df, (_C_AMC, "FundHouse"))
+
+        if search and name_col is not None:
+            q = str(search).strip().lower()
+            mask = df[name_col].astype(str).str.lower().str.contains(q, regex=False, na=False)
+            mask |= df[sc_col].astype(str).str.contains(q, regex=False, na=False)
+            df = df[mask]
+        if category and cat_col is not None:
+            q = str(category).strip().lower()
+            df = df[df[cat_col].astype(str).str.lower().str.contains(q, regex=False, na=False)]
+        if amc and amc_col is not None:
+            q = str(amc).strip().lower()
+            df = df[df[amc_col].astype(str).str.lower().str.contains(q, regex=False, na=False)]
+
+        out = df.head(max(1, int(limit))).reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = "bfinance_lake_amfi"
+        return out
+
+    def _filter_by_identity(self, df: pd.DataFrame, ident: LakeIdentity) -> pd.DataFrame:
+        if df.empty:
+            return df
+        sym_col = _first_col(df, (_C_SYMBOL, _C_SYMBOL_L, "Ticker"))
+        if sym_col is not None:
+            aliases = {a.upper() for a in ident.aliases}
+            sub = df[df[sym_col].astype(str).str.strip().str.upper().isin(aliases)]
+            if not sub.empty:
+                return sub.copy()
+        isin_col = _first_col(df, ("ISIN", "isin"))
+        if isin_col is not None and ident.isin:
+            sub = df[df[isin_col].astype(str).str.strip().str.upper() == ident.isin]
+            if not sub.empty:
+                return sub.copy()
+        bse_col = _first_col(df, ("ScripCode", "scrip_code", "BSECode"))
+        if bse_col is not None and ident.bse_code:
+            sub = df[df[bse_col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip() == ident.bse_code]
+            if not sub.empty:
+                return sub.copy()
+        return pd.DataFrame()
+
+    def shareholding(self, query: Union[str, int]) -> pd.DataFrame:
+        """25Y Shareholding summary & promoter pledge history from Lake."""
+        ident = self.resolve(query)
+        if self.has_local:
+            df = self._filter_by_identity(self._read_table("shareholding/nse_shareholding_summary.parquet"), ident)
+            if df.empty:
+                df = self._filter_by_identity(self._read_table("shareholding/bse_shareholding_history.parquet"), ident)
+        else:
+            df = self.dossier(ident.symbol).get("shareholding", pd.DataFrame()).copy()
+        if df.empty:
+            return pd.DataFrame()
+        dt_col = _first_col(df, (_C_QUARTER, _C_ASOF, _C_DATE, "PeriodEnd"))
+        if dt_col is not None:
+            df = df.copy()
+            df["_dt"] = pd.to_datetime(df[dt_col], format="mixed", dayfirst=True, errors="coerce")
+            df = df.sort_values("_dt").drop(columns=["_dt"]).reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_shareholding"
+        df.attrs["bfinance_symbol"] = ident.symbol
+        return df
+
+    def named_holders(self, query: Union[str, int]) -> pd.DataFrame:
+        """>1% named institutional & public shareholders from Lake."""
+        ident = self.resolve(query)
+        if self.has_local:
+            df = self._filter_by_identity(self._read_table("shareholding/named_shareholders.parquet"), ident)
+        else:
+            df = self.dossier(ident.symbol).get("named_holders", pd.DataFrame()).copy()
+        if df.empty:
+            return pd.DataFrame()
+        df.attrs["bfinance_provenance"] = "bfinance_lake_named_holders"
+        df.attrs["bfinance_symbol"] = ident.symbol
+        return df.reset_index(drop=True)
+
+    def fii_dii_flows(
+        self,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """Daily Cash FII/DII net flows (Rs Cr) from Lake."""
+        df = self._read_table("flows/cash_fii_dii_flows.parquet")
+        if df.empty:
+            return pd.DataFrame()
+        dt_col = _first_col(df, (_C_DATE, "TradeDate"))
+        if dt_col is not None:
+            df = df.copy()
+            df[dt_col] = pd.to_datetime(df[dt_col], errors="coerce").dt.normalize()
+            df = df.dropna(subset=[dt_col]).sort_values(dt_col)
+            if start is not None:
+                df = df[df[dt_col] >= pd.Timestamp(start).normalize()]
+            if end is not None:
+                df = df[df[dt_col] <= pd.Timestamp(end).normalize()]
+            df = df.set_index(dt_col)
+            df.index = pd.DatetimeIndex(df.index, name="Date")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_fii_dii"
+        return df
+
+    def participant_oi(
+        self,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """Daily NSCCL F&O Participant Open Interest (Client/DII/FII/Pro) from Lake."""
+        s_dt = pd.Timestamp(start).normalize() if start else pd.Timestamp("2012-01-01")
+        e_dt = pd.Timestamp(end).normalize() if end else pd.Timestamp.now().normalize()
+        frames: List[pd.DataFrame] = []
+        if self.has_local and self.lake_dir is not None:
+            flows_dir = self.lake_dir / "flows"
+            if flows_dir.exists():
+                for yr in range(s_dt.year, e_dt.year + 1):
+                    p = flows_dir / f"fao_participant_oi_{yr}.parquet"
+                    if p.exists():
+                        frames.append(self._read_parquet_safe(p))
+        elif self.lake_url:
+            for yr in range(max(s_dt.year, e_dt.year - 2), e_dt.year + 1):
+                sub = self._read_table(f"flows/fao_participant_oi_{yr}.parquet")
+                if not sub.empty:
+                    frames.append(sub)
+        if not frames:
+            return pd.DataFrame()
+        df = pd.concat(frames, ignore_index=True)
+        dt_col = _first_col(df, (_C_DATE, "TradeDate"))
+        if dt_col is not None:
+            df[dt_col] = pd.to_datetime(df[dt_col], errors="coerce").dt.normalize()
+            df = df.dropna(subset=[dt_col])
+            df = df[(df[dt_col] >= s_dt) & (df[dt_col] <= e_dt)].sort_values(dt_col).reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_participant_oi"
+        return df
+
+    def deals(
+        self,
+        query: Optional[Union[str, int]] = None,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """20Y NSE Bulk & Block deals from Lake (for one symbol or whole market)."""
+        if query is not None:
+            ident = self.resolve(query)
+            if self.has_local:
+                df = self._filter_by_identity(self._read_table("deals/bulk_block_deals.parquet"), ident)
+            else:
+                df = self.dossier(ident.symbol).get("deals", pd.DataFrame()).copy()
+        else:
+            df = self._read_table("deals/bulk_block_deals.parquet")
+        if df.empty:
+            return pd.DataFrame()
+        dt_col = _first_col(df, (_C_DATE, "DealDate", "TradeDate"))
+        if dt_col is not None:
+            df = df.copy()
+            df[dt_col] = pd.to_datetime(df[dt_col], format="mixed", dayfirst=True, errors="coerce").dt.normalize()
+            df = df.dropna(subset=[dt_col])
+            if start is not None:
+                df = df[df[dt_col] >= pd.Timestamp(start).normalize()]
+            if end is not None:
+                df = df[df[dt_col] <= pd.Timestamp(end).normalize()]
+            df = df.sort_values(dt_col)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_deals"
+        return df.reset_index(drop=True)
+
+    def insider_trades(
+        self,
+        query: Optional[Union[str, int]] = None,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """SEBI PIT Reg 7(2) insider & promoter pledge disclosures from Lake."""
+        if query is not None:
+            ident = self.resolve(query)
+            if self.has_local:
+                df = self._filter_by_identity(self._read_table("deals/insider_trading_pit.parquet"), ident)
+            else:
+                df = self.dossier(ident.symbol).get("insider_trades", pd.DataFrame()).copy()
+        else:
+            df = self._read_table("deals/insider_trading_pit.parquet")
+        if df.empty:
+            return pd.DataFrame()
+        dt_col = _first_col(df, ("BroadcastDate", _C_DATE, "IntimationDate", "AcqFromDate"))
+        if dt_col is not None:
+            df = df.copy()
+            df[dt_col] = pd.to_datetime(df[dt_col], format="mixed", dayfirst=True, errors="coerce").dt.normalize()
+            df = df.dropna(subset=[dt_col])
+            if start is not None:
+                df = df[df[dt_col] >= pd.Timestamp(start).normalize()]
+            if end is not None:
+                df = df[df[dt_col] <= pd.Timestamp(end).normalize()]
+            df = df.sort_values(dt_col)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_insider_pit"
+        return df.reset_index(drop=True)
+
+    def screener(
+        self,
+        sql_filter: Optional[str] = None,
+        *,
+        limit: Optional[int] = None,
+    ) -> pd.DataFrame:
+        """Instant DuckDB query over snapshots/market_screener_latest.parquet (all 2,000+ NSE stocks)."""
+        if self.has_local and self.lake_dir is not None:
+            snap = self.lake_dir / "snapshots" / "market_screener_latest.parquet"
+            if not snap.exists():
+                return pd.DataFrame()
+            if sql_filter:
+                where_clause = f"WHERE {sql_filter}"
+                limit_clause = f" LIMIT {int(limit)}" if limit is not None else ""
+                df = self.sql(f"SELECT * FROM screener {where_clause}{limit_clause}")
+            else:
+                limit_clause = f" LIMIT {int(limit)}" if limit is not None else ""
+                df = self.sql(f"SELECT * FROM screener{limit_clause}")
+        else:
+            df = self._read_table("snapshots/market_screener_latest.parquet")
+            if df.empty:
+                return pd.DataFrame()
+            if sql_filter:
+                duckdb = _require_duckdb()
+                with duckdb.connect(":memory:") as con:
+                    con.register("screener", df)
+                    limit_clause = f" LIMIT {int(limit)}" if limit is not None else ""
+                    df = con.execute(f"SELECT * FROM screener WHERE {sql_filter}{limit_clause}").df()
+            elif limit is not None:
+                df = df.head(int(limit)).copy()
+        df.attrs["bfinance_provenance"] = "bfinance_lake_screener"
+        return df
+
+    def trading_days(
+        self,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DatetimeIndex:
+        """Authoritative NSE trading-day calendar derived from NIFTY 50 dates in Lake."""
+        idx_df = self.index_history("NIFTY 50", start=start, end=end)
+        if not idx_df.empty:
+            return pd.DatetimeIndex(idx_df.index.unique().sort_values(), name="Date")
+        if self.has_local:
+            try:
+                clauses: List[str] = []
+                params: List[Any] = []
+                if start is not None:
+                    clauses.append("Date >= ?")
+                    params.append(str(pd.Timestamp(start).date()))
+                if end is not None:
+                    clauses.append("Date <= ?")
+                    params.append(str(pd.Timestamp(end).date()))
+                where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+                res = self.sql(f"SELECT DISTINCT Date FROM equities_nse{where} ORDER BY Date", params or None)
+                if not res.empty:
+                    return pd.DatetimeIndex(pd.to_datetime(res["Date"]).dt.normalize(), name="Date")
+            except Exception:
+                pass
+        return pd.DatetimeIndex([], name="Date")
+
     def option_chain(self, query: Union[str, int], *, trade_date: Optional[Union[str, date]] = None, expiry: Optional[Union[str, date]] = None) -> pd.DataFrame:
         ident = self.resolve(query)
         if self.has_local and self.lake_dir:
@@ -788,16 +1615,23 @@ class LakeClient:
                     "equities_nse": "equities/nse_cm_*.parquet",
                     "equities_bse": "equities/bse_cm_*.parquet",
                     "fo_nse": "derivatives/nse_fo_*.parquet",
+                    "fo_ban": "derivatives/fo_ban_list.parquet",
                     "indices": "indices/nifty_30y_ohlc_tri_pe.parquet",
+                    "index_constituents": "indices/index_constituents_live.parquet",
                     "financials": "fundamentals/xbrl_financials.parquet",
                     "shareholding": "shareholding/nse_shareholding_summary.parquet",
                     "shareholding_bse": "shareholding/bse_shareholding_history.parquet",
+                    "named_holders": "shareholding/named_shareholders.parquet",
                     "actions_nse": "actions/nse_corporate_actions.parquet",
+                    "actions_bse": "actions/bse_corporate_actions.parquet",
                     "mutual_funds": "mutual_funds/amfi_nav_*.parquet",
                     "fii_dii": "flows/cash_fii_dii_flows.parquet",
                     "participant_oi": "flows/fao_participant_oi_*.parquet",
                     "deals": "deals/bulk_block_deals.parquet",
+                    "short_selling": "deals/short_selling.parquet",
                     "insider_pit": "deals/insider_trading_pit.parquet",
+                    "annual_reports": "documents/annual_reports.parquet",
+                    "concalls": "documents/concalls_and_filings.parquet",
                     "screener": "snapshots/market_screener_latest.parquet",
                     "security_master": "universe/security_master_unified.parquet",
                 }
@@ -910,3 +1744,53 @@ def sync_lake(*, profile: SyncProfile = "core_longterm", concurrency: int = 4) -
 
 def lake_health() -> Dict[str, Any]:
     return default_lake().health()
+
+
+def panel(
+    queries_or_index: Union[str, Sequence[Union[str, int]]],
+    *,
+    field: str = "Adj Close",
+    mode: PriceMode = "total_return",
+    start: Optional[Union[str, date]] = None,
+    end: Optional[Union[str, date]] = None,
+    exchange: Optional[str] = None,
+) -> pd.DataFrame:
+    return default_lake().panel(
+        queries_or_index, field=field, mode=mode, start=start, end=end, exchange=exchange
+    )
+
+
+def index_history(
+    index_name: str = "NIFTY 50",
+    *,
+    start: Optional[Union[str, date]] = None,
+    end: Optional[Union[str, date]] = None,
+) -> pd.DataFrame:
+    return default_lake().index_history(index_name, start=start, end=end)
+
+
+def factor_returns(
+    *,
+    start: Optional[Union[str, date]] = None,
+    end: Optional[Union[str, date]] = None,
+) -> pd.DataFrame:
+    return default_lake().factor_returns(start=start, end=end)
+
+
+def mutual_fund(
+    scheme_code: Union[str, int],
+    *,
+    start: Optional[Union[str, date]] = None,
+    end: Optional[Union[str, date]] = None,
+) -> pd.DataFrame:
+    return default_lake().mutual_fund(scheme_code, start=start, end=end)
+
+
+def mutual_funds(
+    *,
+    search: Optional[str] = None,
+    category: Optional[str] = None,
+    amc: Optional[str] = None,
+    limit: int = 50,
+) -> pd.DataFrame:
+    return default_lake().mutual_funds(search=search, category=category, amc=amc, limit=limit)
