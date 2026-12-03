@@ -56,7 +56,7 @@ from .tickers import Tickers
 from .screens import Screen, screens
 from .search import Search
 from .download import download
-from .config import configure, get_config, reset_config
+from .config import configure, get_config, policy, reset_config
 from .lake import (
     factor_returns,
     index_history,
@@ -94,6 +94,7 @@ __author__ = "bfinance contributors"
 __all__ = [
     "configure",
     "get_config",
+    "policy",
     "reset_config",
     "sync",
     "lake_health",

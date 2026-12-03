@@ -523,6 +523,7 @@ class LakeClient:
                         self._by_bse.setdefault(ident.bse_code, ident)
                     if ident.isin:
                         self._by_isin.setdefault(ident.isin, ident)
+                self._apply_local_symbol_renames()
                 return
 
             # Fallback if reading a pre-v1.0 lake without security_master_unified.parquet
@@ -559,6 +560,99 @@ class LakeClient:
                         self._by_bse.setdefault(bse, ident)
                     if isin:
                         self._by_isin.setdefault(isin, ident)
+            self._apply_local_symbol_renames()
+
+    def _apply_local_symbol_renames(self) -> None:
+        """Merge transitive OldSymbol -> NewSymbol chains from nse_symbol_changes.parquet."""
+        if not self.lake_dir:
+            return
+        renames_p = self.lake_dir / "universe" / "nse_symbol_changes.parquet"
+        if not renames_p.exists():
+            return
+        try:
+            rdf = self._read_parquet_safe(renames_p)
+        except Exception:
+            return
+        if rdf.empty:
+            return
+        old_col = _first_col(rdf, ("OldSymbol", "SM_KEY_SYMBOL", "old_symbol", "PREV_SYMBOL"))
+        new_col = _first_col(rdf, ("NewSymbol", "SM_NEW_SYMBOL", "new_symbol", "SYMBOL"))
+        if old_col is None or new_col is None:
+            return
+        # Build undirected equivalence classes across rename chains (A -> B -> C)
+        parent: Dict[str, str] = {}
+        latest: Dict[str, str] = {}
+
+        def _find(x: str) -> str:
+            while parent.get(x, x) != x:
+                parent[x] = parent.get(parent[x], parent[x])
+                x = parent[x]
+            return x
+
+        for r in rdf.to_dict("records"):
+            old_s = str(r.get(old_col) or "").strip().upper()
+            new_s = str(r.get(new_col) or "").strip().upper()
+            if not old_s or not new_s or old_s == new_s or old_s in ("NAN", "NONE") or new_s in ("NAN", "NONE"):
+                continue
+            parent.setdefault(old_s, old_s)
+            parent.setdefault(new_s, new_s)
+            latest[old_s] = new_s
+            ra, rb = _find(old_s), _find(new_s)
+            if ra != rb:
+                parent[ra] = rb
+
+        groups: Dict[str, List[str]] = {}
+        for sym in parent:
+            groups.setdefault(_find(sym), []).append(sym)
+
+        for members in groups.values():
+            # Follow forward chain to find canonical latest symbol
+            canon = members[0]
+            seen = set()
+            while canon in latest and canon not in seen:
+                seen.add(canon)
+                canon = latest[canon]
+            existing = self._by_symbol.get(canon)
+            if existing is None:
+                for m in members:
+                    if m in self._by_symbol:
+                        existing = self._by_symbol[m]
+                        break
+            all_aliases = tuple(
+                dict.fromkeys(
+                    ([existing.symbol] if existing else [canon])
+                    + (list(existing.aliases) if existing else [])
+                    + [canon]
+                    + sorted(members)
+                )
+            )
+            if existing is not None:
+                merged = LakeIdentity(
+                    symbol=existing.symbol,
+                    bse_code=existing.bse_code,
+                    isin=existing.isin,
+                    company_name=existing.company_name,
+                    aliases=all_aliases,
+                    industry=existing.industry,
+                    face_value=existing.face_value,
+                    listing_date=existing.listing_date,
+                    primary_exchange=existing.primary_exchange,
+                )
+            else:
+                merged = LakeIdentity(
+                    symbol=canon,
+                    bse_code=None,
+                    isin=None,
+                    company_name=None,
+                    aliases=all_aliases,
+                    primary_exchange="NSE",
+                )
+            for al in merged.aliases:
+                self._by_symbol[al] = merged
+            if merged.bse_code:
+                self._by_bse[merged.bse_code] = merged
+            if merged.isin:
+                self._by_isin[merged.isin] = merged
 
     def resolve(self, query: Union[str, int]) -> LakeIdentity:
         """Resolve NSE symbol, old alias, 6-digit BSE code, or 12-char ISIN."""
@@ -1131,8 +1225,11 @@ class LakeClient:
         start: Optional[Union[str, date]] = None,
         end: Optional[Union[str, date]] = None,
         exchange: Optional[str] = None,
-    ) -> pd.DataFrame:
-        """Return a vectorized 2D Date x Symbol matrix for portfolio optimization & risk engines."""
+        return_type: Literal["pandas", "polars", "arrow"] = "pandas",
+    ) -> Any:
+        """Return a vectorized 2D Date x Symbol matrix (pandas, polars, or pyarrow.Table)."""
+        if return_type not in ("pandas", "polars", "arrow"):
+            raise ValueError(f"return_type must be 'pandas', 'polars', or 'arrow', got {return_type!r}")
         if isinstance(queries_or_index, str):
             symbols: Sequence[Union[str, int]] = self._index_constituent_symbols(queries_or_index)
             if not symbols:
@@ -1249,6 +1346,16 @@ class LakeClient:
         out.attrs["price_basis"] = (
             "as_traded" if mode == "raw" else ("as_traded_share_count_adjusted" if mode == "split_adjusted" else "total_return")
         )
+        if return_type == "polars":
+            try:
+                import polars as pl
+            except ImportError as exc:
+                raise ImportError("return_type='polars' requires polars. Install with `pip install polars`.") from exc
+            return pl.from_pandas(out.reset_index())
+        if return_type == "arrow":
+            _require_pyarrow()
+            import pyarrow as pa
+            return pa.Table.from_pandas(out.reset_index(), preserve_index=False)
         return out
 
     def _index_levels_frame(self) -> pd.DataFrame:
@@ -1613,13 +1720,15 @@ class LakeClient:
         df.attrs["bfinance_provenance"] = "bfinance_lake_fii_dii"
         return df
 
-    def participant_oi(
+    def _read_participant_yearly(
         self,
+        prefix: str,
         *,
         start: Optional[Union[str, date]] = None,
         end: Optional[Union[str, date]] = None,
+        client_type: Optional[str] = None,
+        provenance: str,
     ) -> pd.DataFrame:
-        """Daily NSCCL F&O Participant Open Interest (Client/DII/FII/Pro) from Lake."""
         s_dt = pd.Timestamp(start).normalize() if start else pd.Timestamp("2012-01-01")
         e_dt = pd.Timestamp(end).normalize() if end else pd.Timestamp.now().normalize()
         frames: List[pd.DataFrame] = []
@@ -1627,24 +1736,66 @@ class LakeClient:
             flows_dir = self.lake_dir / "flows"
             if flows_dir.exists():
                 for yr in range(s_dt.year, e_dt.year + 1):
-                    p = flows_dir / f"fao_participant_oi_{yr}.parquet"
+                    p = flows_dir / f"{prefix}_{yr}.parquet"
                     if p.exists():
-                        frames.append(self._read_parquet_safe(p))
+                        sub = self._read_parquet_safe(p)
+                        if not sub.empty:
+                            frames.append(sub)
         elif self.lake_url:
             for yr in range(max(s_dt.year, e_dt.year - 2), e_dt.year + 1):
-                sub = self._read_table(f"flows/fao_participant_oi_{yr}.parquet")
+                sub = self._read_table(f"flows/{prefix}_{yr}.parquet")
                 if not sub.empty:
                     frames.append(sub)
         if not frames:
             return pd.DataFrame()
         df = pd.concat(frames, ignore_index=True)
+        ct_col = _first_col(df, ("Client Type", "ClientType", "client_type"))
+        if client_type is not None and ct_col is not None:
+            wanted = str(client_type).strip().upper()
+            df = df[df[ct_col].astype(str).str.strip().str.upper() == wanted].copy()
         dt_col = _first_col(df, (_C_DATE, "TradeDate"))
         if dt_col is not None:
             df[dt_col] = pd.to_datetime(df[dt_col], errors="coerce").dt.normalize()
             df = df.dropna(subset=[dt_col])
-            df = df[(df[dt_col] >= s_dt) & (df[dt_col] <= e_dt)].sort_values(dt_col).reset_index(drop=True)
-        df.attrs["bfinance_provenance"] = "bfinance_lake_participant_oi"
+            df = df[(df[dt_col] >= s_dt) & (df[dt_col] <= e_dt)]
+            sort_cols = [dt_col, ct_col] if ct_col is not None else [dt_col]
+            df = df.sort_values(sort_cols).reset_index(drop=True)
+        else:
+            df = df.reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = provenance
         return df
+
+    def participant_oi(
+        self,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        client_type: Optional[str] = None,
+    ) -> pd.DataFrame:
+        """Daily NSCCL F&O Participant Open Interest (Client/DII/FII/Pro) from Lake."""
+        return self._read_participant_yearly(
+            "fao_participant_oi",
+            start=start,
+            end=end,
+            client_type=client_type,
+            provenance="bfinance_lake_participant_oi",
+        )
+
+    def participant_vol(
+        self,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        client_type: Optional[str] = None,
+    ) -> pd.DataFrame:
+        """Daily NSCCL F&O Participant Trading Volume (Client/DII/FII/Pro) from Lake."""
+        return self._read_participant_yearly(
+            "fao_participant_vol",
+            start=start,
+            end=end,
+            client_type=client_type,
+            provenance="bfinance_lake_participant_vol",
+        )
 
     def deals(
         self,
@@ -1748,11 +1899,17 @@ class LakeClient:
         *,
         start: Optional[Union[str, date]] = None,
         end: Optional[Union[str, date]] = None,
+        include_weekends: bool = False,
     ) -> pd.DatetimeIndex:
-        """Authoritative NSE trading-day calendar derived from NIFTY 50 dates in Lake."""
+        """Authoritative NSE trading-day calendar derived from NIFTY 50 dates in Lake.
+
+        Set ``include_weekends=True`` to retain special Saturday/Sunday Muhurat, Budget,
+        or disaster-recovery sessions.
+        """
         idx_df = self.index_history("NIFTY 50", start=start, end=end)
         if not idx_df.empty:
-            return pd.DatetimeIndex(idx_df.index.unique().sort_values(), name="Date")
+            dts = pd.DatetimeIndex(idx_df.index.unique().sort_values(), name="Date")
+            return dts if include_weekends else dts[dts.weekday < 5]
         if self.has_local:
             try:
                 clauses: List[str] = []
@@ -1766,7 +1923,8 @@ class LakeClient:
                 where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
                 res = self.sql(f"SELECT DISTINCT Date FROM equities_nse{where} ORDER BY Date", params or None)
                 if not res.empty:
-                    return pd.DatetimeIndex(pd.to_datetime(res["Date"]).dt.normalize(), name="Date")
+                    dts = pd.DatetimeIndex(pd.to_datetime(res["Date"]).dt.normalize().unique().sort_values(), name="Date")
+                    return dts if include_weekends else dts[dts.weekday < 5]
             except Exception:
                 pass
         return pd.DatetimeIndex([], name="Date")
@@ -1795,6 +1953,284 @@ class LakeClient:
         if expiry and _C_EXPIRYDATE in df.columns:
             df = df[pd.to_datetime(df["ExpiryDate"]).dt.normalize() == pd.Timestamp(expiry).normalize()]
         return df.reset_index(drop=True)
+
+    def all_indices(self) -> pd.DataFrame:
+        """Latest snapshot of all NSE indices (Category, LastPrice, PE, PB, DivYield, breadth)."""
+        df = self._read_table("indices/all_indices_snapshot.parquet")
+        if df.empty:
+            return df
+        if _C_DATE in df.columns:
+            dt = pd.to_datetime(df[_C_DATE], errors="coerce")
+            max_dt = dt.max()
+            if pd.notna(max_dt):
+                df = df[dt == max_dt].reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_all_indices"
+        return df
+
+    def index_constituents(self, index_name: str = "NIFTY 50") -> pd.DataFrame:
+        """Live constituents and FFMC-derived WeightPct for an NSE index, falling back to PIT snapshot."""
+        clean_idx = str(index_name).strip().upper()
+        df = self._read_table("indices/index_constituents_live.parquet")
+        if not df.empty and _C_INDEXNAME in df.columns:
+            name_match = df[_C_INDEXNAME].astype(str).str.strip().str.upper() == clean_idx
+            if "IndexSymbol" in df.columns:
+                name_match = name_match | (df["IndexSymbol"].astype(str).str.strip().str.upper() == clean_idx)
+            sub = df[name_match].copy()
+            if not sub.empty:
+                if _C_DATE in sub.columns:
+                    dt = pd.to_datetime(sub[_C_DATE], errors="coerce")
+                    max_dt = dt.max()
+                    if pd.notna(max_dt):
+                        sub = sub[dt == max_dt].copy()
+                ffmc_col = _first_col(sub, ("FFMC",))
+                if ffmc_col is not None:
+                    ffmc = pd.to_numeric(sub[ffmc_col], errors="coerce")
+                    total_ffmc = ffmc.sum()
+                    if pd.notna(total_ffmc) and total_ffmc > 0:
+                        sub["WeightPct"] = ((ffmc / total_ffmc) * 100.0).round(4)
+                        sub = sub.sort_values("WeightPct", ascending=False)
+                sub = sub.reset_index(drop=True)
+                sub.attrs["bfinance_provenance"] = "bfinance_lake_index_constituents"
+                return sub
+
+        pdf = self._read_table("universe/nifty_constituents_pit.parquet")
+        if not pdf.empty and _C_INDEXNAME in pdf.columns:
+            sub = pdf[pdf[_C_INDEXNAME].astype(str).str.strip().str.upper() == clean_idx].copy()
+            if not sub.empty and "SnapshotDate" in sub.columns:
+                sdt = pd.to_datetime(sub["SnapshotDate"], errors="coerce")
+                max_s = sdt.max()
+                if pd.notna(max_s):
+                    sub = sub[sdt == max_s].copy()
+            sub = sub.reset_index(drop=True)
+            sub.attrs["bfinance_provenance"] = "bfinance_lake_index_constituents_pit"
+            return sub
+        return pd.DataFrame()
+
+    def continuous_futures(
+        self,
+        symbol: str = "NIFTY",
+        *,
+        contract: int = 1,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        exchange: str = "NSE",
+    ) -> pd.DataFrame:
+        """Stitch active futures contracts into a continuous series (1=Near, 2=Next, 3=Far)."""
+        if int(contract) < 1:
+            raise ValueError("contract must be >= 1 (1=Near Month, 2=Next Month, 3=Far Month)")
+        sym = str(symbol).strip().upper()
+        exch = str(exchange).strip().lower()
+        if exch not in ("nse", "bse"):
+            raise ValueError(f"Unsupported exchange {exchange!r}; expected 'NSE' or 'BSE'")
+
+        index_aliases = {
+            "NIFTY": ["NIFTY", "S&P CNX NIFTY", "CNX NIFTY"],
+            "BANKNIFTY": ["BANKNIFTY", "CNX BANK", "BANK NIFTY"],
+            "NIFTYIT": ["NIFTYIT", "CNX IT", "CNXIT"],
+            "CNXIT": ["NIFTYIT", "CNX IT", "CNXIT"],
+            "CNX IT": ["NIFTYIT", "CNX IT", "CNXIT"],
+            "NIFTYMID50": ["NIFTYMID50", "NFTYMCAP50"],
+            "NFTYMCAP50": ["NIFTYMID50", "NFTYMCAP50"],
+        }
+        if sym in index_aliases:
+            fo_aliases = index_aliases[sym]
+        else:
+            fo_aliases = list(self.resolve(sym).aliases)
+
+        s_dt = pd.Timestamp(start).normalize() if start is not None else pd.Timestamp("2000-06-12")
+        e_dt = pd.Timestamp(end).normalize() if end is not None else pd.Timestamp.now().normalize()
+
+        # Fast DuckDB path when local lake + duckdb are available
+        if self.has_local and self.lake_dir is not None:
+            fo_dir = self.lake_dir / "derivatives"
+            if not fo_dir.exists():
+                return pd.DataFrame()
+            if list(fo_dir.glob(f"{exch}_fo_*.parquet")):
+                try:
+                    _require_duckdb()
+                    view = "fo_nse" if exch == "nse" else "fo_bse"
+                    placeholders = ", ".join(["?"] * len(fo_aliases))
+                    q = f"""
+                        WITH active_fut AS (
+                            SELECT *,
+                                ROW_NUMBER() OVER (
+                                    PARTITION BY CAST(Date AS DATE)
+                                    ORDER BY CAST(ExpiryDate AS DATE) ASC
+                                ) AS _rk
+                            FROM {view}
+                            WHERE Symbol IN ({placeholders})
+                              AND OptionType = 'XX'
+                              AND CAST(Date AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                              AND CAST(ExpiryDate AS DATE) >= CAST(Date AS DATE)
+                        )
+                        SELECT * EXCLUDE (_rk)
+                        FROM active_fut
+                        WHERE _rk = ?
+                        ORDER BY Date ASC
+                    """
+                    params: List[Any] = [*fo_aliases, str(s_dt.date()), str(e_dt.date()), int(contract)]
+                    out = self.sql(q, params)
+                    if not out.empty:
+                        out["Symbol"] = sym
+                        out = out.reset_index(drop=True)
+                    out.attrs["bfinance_provenance"] = "bfinance_lake_continuous_futures"
+                    return out
+                except Exception:
+                    pass
+
+            # Pure PyArrow/pandas fallback (e.g. when duckdb is not installed or mocked)
+            frames: List[pd.DataFrame] = []
+            for yr in range(s_dt.year, e_dt.year + 1):
+                p = fo_dir / f"{exch}_fo_{yr}.parquet"
+                if p.exists():
+                    sub = self._read_parquet_safe(
+                        p, filters=[("Symbol", "in", fo_aliases), ("OptionType", "==", "XX")]
+                    )
+                    if not sub.empty:
+                        frames.append(sub)
+        elif self.lake_url:
+            frames = []
+            for yr in range(max(s_dt.year, e_dt.year - 2), e_dt.year + 1):
+                sub = self._read_table(f"derivatives/{exch}_fo_{yr}.parquet")
+                if not sub.empty:
+                    frames.append(sub)
+        else:
+            return pd.DataFrame()
+
+        if not frames:
+            return pd.DataFrame()
+        df = pd.concat(frames, ignore_index=True)
+        if "Symbol" in df.columns:
+            df = df[df["Symbol"].astype(str).str.strip().str.upper().isin(fo_aliases)]
+        if "OptionType" in df.columns:
+            df = df[df["OptionType"].astype(str).str.strip().str.upper() == "XX"]
+        if df.empty or _C_DATE not in df.columns or _C_EXPIRYDATE not in df.columns:
+            return pd.DataFrame()
+        df = df.copy()
+        df[_C_DATE] = pd.to_datetime(df[_C_DATE], errors="coerce").dt.normalize()
+        df[_C_EXPIRYDATE] = pd.to_datetime(df[_C_EXPIRYDATE], errors="coerce").dt.normalize()
+        df = df.dropna(subset=[_C_DATE, _C_EXPIRYDATE])
+        df = df[(df[_C_DATE] >= s_dt) & (df[_C_DATE] <= e_dt) & (df[_C_EXPIRYDATE] >= df[_C_DATE])].copy()
+        if df.empty:
+            return pd.DataFrame()
+        df = df.sort_values([_C_DATE, _C_EXPIRYDATE])
+        df["_ContractRank"] = df.groupby(_C_DATE).cumcount() + 1
+        out = df[df["_ContractRank"] == int(contract)].drop(columns=["_ContractRank"]).reset_index(drop=True)
+        if not out.empty:
+            out["Symbol"] = sym
+        out.attrs["bfinance_provenance"] = "bfinance_lake_continuous_futures"
+        return out
+
+    def fo_ban_list(self) -> pd.DataFrame:
+        """Current NSE F&O security ban list from Lake."""
+        df = self._read_table("derivatives/fo_ban_list.parquet")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_fo_ban"
+        return df
+
+    def short_selling(
+        self,
+        query: Optional[Union[str, int]] = None,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+    ) -> pd.DataFrame:
+        """NSE Short Selling disclosures (for one symbol or whole market)."""
+        if query is not None:
+            ident = self.resolve(query)
+            if self.has_local:
+                df = self._filter_by_identity(self._read_table("deals/short_selling.parquet"), ident)
+            else:
+                df = self.dossier(ident.symbol).get("short_selling", pd.DataFrame()).copy()
+        else:
+            df = self._read_table("deals/short_selling.parquet")
+        if df.empty:
+            return pd.DataFrame()
+        dt_col = _first_col(df, (_C_DATE, "TradeDate"))
+        if dt_col is not None:
+            df = df.copy()
+            df[dt_col] = pd.to_datetime(df[dt_col], format="mixed", dayfirst=True, errors="coerce").dt.normalize()
+            df = df.dropna(subset=[dt_col])
+            if start is not None:
+                df = df[df[dt_col] >= pd.Timestamp(start).normalize()]
+            if end is not None:
+                df = df[df[dt_col] <= pd.Timestamp(end).normalize()]
+            df = df.sort_values(dt_col)
+        df = df.reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_short_selling"
+        return df
+
+    def annual_reports(self, query: Union[str, int]) -> pd.DataFrame:
+        """20-year Annual Report PDF/ZIP links from NSE & BSE for a symbol."""
+        ident = self.resolve(query)
+        if self.has_local:
+            df = self._read_table("documents/annual_reports.parquet")
+            if df.empty:
+                return pd.DataFrame()
+            mask = pd.Series(False, index=df.index)
+            if "Symbol" in df.columns:
+                mask = mask | df["Symbol"].astype(str).str.strip().str.upper().isin(ident.aliases)
+            if ident.bse_code and "ScripCode" in df.columns:
+                mask = mask | (df["ScripCode"].astype(str).str.strip() == ident.bse_code)
+            df = df[mask].reset_index(drop=True)
+        else:
+            df = self.dossier(ident.symbol).get("annual_reports", pd.DataFrame()).copy().reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_annual_reports"
+        return df
+
+    def concalls(self, query: Optional[Union[str, int]] = None) -> pd.DataFrame:
+        """BSE Earnings Call Transcripts, Investor Presentations, Audio & Credit Ratings."""
+        if query is None:
+            df = self._read_table("documents/concalls_and_filings.parquet").reset_index(drop=True)
+            df.attrs["bfinance_provenance"] = "bfinance_lake_concalls"
+            return df
+        ident = self.resolve(query)
+        if self.has_local:
+            df = self._read_table("documents/concalls_and_filings.parquet")
+            if df.empty:
+                return pd.DataFrame()
+            mask = pd.Series(False, index=df.index)
+            if ident.bse_code and "ScripCode" in df.columns:
+                mask = mask | (df["ScripCode"].astype(str).str.strip() == ident.bse_code)
+            if "Symbol" in df.columns:
+                mask = mask | df["Symbol"].astype(str).str.strip().str.upper().isin(ident.aliases)
+            cname_col = _first_col(df, ("CompanyName",))
+            if not mask.any() and cname_col is not None:
+                mask = df[cname_col].astype(str).str.contains(ident.symbol, case=False, na=False, regex=False)
+            df = df[mask].reset_index(drop=True)
+        else:
+            df = self.dossier(ident.symbol).get("concalls", pd.DataFrame()).copy().reset_index(drop=True)
+        df.attrs["bfinance_provenance"] = "bfinance_lake_concalls"
+        return df
+
+    def symbol_changes(self) -> pd.DataFrame:
+        """Historical NSE Symbol Rename table (universe/nse_symbol_changes.parquet)."""
+        df = self._read_table("universe/nse_symbol_changes.parquet")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_symbol_changes"
+        return df
+
+    def etfs(self) -> pd.DataFrame:
+        """NSE ETF Master catalog (universe/nse_etf_master.parquet)."""
+        df = self._read_table("universe/nse_etf_master.parquet")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_etfs"
+        return df
+
+    def market_universe(self) -> pd.DataFrame:
+        """NSE Pre-Open Market Universe (universe/nse_market_universe.parquet)."""
+        df = self._read_table("universe/nse_market_universe.parquet")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_market_universe"
+        return df
+
+    def sme_stocks(self) -> pd.DataFrame:
+        """NSE SME Emerge Master catalog (universe/nse_sme_master.parquet)."""
+        df = self._read_table("universe/nse_sme_master.parquet")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_sme_stocks"
+        return df
+
+    def delisted_stocks(self) -> pd.DataFrame:
+        """NSE Delisted Securities archive (universe/nse_delisted_master.parquet)."""
+        df = self._read_table("universe/nse_delisted_master.parquet")
+        df.attrs["bfinance_provenance"] = "bfinance_lake_delisted_stocks"
+        return df
 
     def sql(self, query: str, params: Optional[Sequence[Any]] = None) -> pd.DataFrame:
         """Thread-safe zero-copy DuckDB SQL over local synced Parquet views."""
@@ -1833,6 +2269,11 @@ class LakeClient:
                     "concalls": "documents/concalls_and_filings.parquet",
                     "screener": "snapshots/market_screener_latest.parquet",
                     "security_master": "universe/security_master_unified.parquet",
+                    "symbol_changes": "universe/nse_symbol_changes.parquet",
+                    "etfs": "universe/nse_etf_master.parquet",
+                    "market_universe": "universe/nse_market_universe.parquet",
+                    "sme_stocks": "universe/nse_sme_master.parquet",
+                    "delisted_stocks": "universe/nse_delisted_master.parquet",
                 }
                 for name, pat in views.items():
                     if list(self.lake_dir.glob(pat)):
@@ -1842,6 +2283,31 @@ class LakeClient:
             # after lazy init, so every sql() call returns the cursor's DataFrame.
             cur = self._duck.cursor()
             return (cur.execute(query, list(params)) if params else cur.execute(query)).df()
+
+    def _sql_cursor_execute(self, query: str, params: Optional[Sequence[Any]] = None) -> Any:
+        """Execute a DuckDB query under self._lock and return the active cursor."""
+        if not self.has_local or not self.lake_dir:
+            raise RuntimeError("Local lake_dir is required for LakeClient.sql(). Call bfinance.configure(lake_dir=...) and bfinance.sync() first.")
+        with self._lock:
+            if self._duck is None:
+                self.sql("SELECT 1")
+            cur = self._duck.cursor()
+            return cur.execute(query, list(params)) if params else cur.execute(query)
+
+    def sql_arrow(self, query: str, params: Optional[Sequence[Any]] = None) -> Any:
+        """Zero-copy DuckDB SQL returning a pyarrow.Table over local synced Parquet views."""
+        _require_pyarrow()
+        with self._lock:
+            return self._sql_cursor_execute(query, params).arrow()
+
+    def sql_polars(self, query: str, params: Optional[Sequence[Any]] = None) -> Any:
+        """Zero-copy DuckDB SQL returning a polars.DataFrame over local synced Parquet views."""
+        try:
+            import polars  # noqa: F401
+        except ImportError as exc:
+            raise ImportError("LakeClient.sql_polars() requires polars. Install with `pip install polars`.") from exc
+        with self._lock:
+            return self._sql_cursor_execute(query, params).pl()
 
     # ------------------------------------------------------------ Atomic Profile Sync
 
@@ -1955,9 +2421,16 @@ def panel(
     start: Optional[Union[str, date]] = None,
     end: Optional[Union[str, date]] = None,
     exchange: Optional[str] = None,
-) -> pd.DataFrame:
+    return_type: Literal["pandas", "polars", "arrow"] = "pandas",
+) -> Any:
     return default_lake().panel(
-        queries_or_index, field=field, mode=mode, start=start, end=end, exchange=exchange
+        queries_or_index,
+        field=field,
+        mode=mode,
+        start=start,
+        end=end,
+        exchange=exchange,
+        return_type=return_type,
     )
 
 

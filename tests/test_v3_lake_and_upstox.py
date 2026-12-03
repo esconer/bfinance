@@ -714,18 +714,17 @@ def test_upstox_equity_and_etf_candles_are_split_adjusted(no_pace):
     assert "INF179K01VE1" in urls[-1]
 
 
-def test_upstox_chunks_long_windows_into_four_year_requests(no_pace):
+def test_upstox_chunks_long_windows_into_ten_year_v3_requests(no_pace):
     urls = []
     client = _upstox_client(_candle_handler(urls))
-    df = client.price_history("TCS", start="2015-01-01", end="2024-12-31", isin="INE002A01018")
-    assert len(urls) == 3, "2015-2018 / 2019-2022 / 2023-2024: three four-year windows"
-    assert all("/day/2018-12-31/2015-01-01" in u for u in urls[:1])
-    assert any("/day/2022-12-31/2019-01-01" in u for u in urls)
-    assert any("/day/2024-12-31/2023-01-01" in u for u in urls)
+    df = client.price_history("TCS", start="2005-01-01", end="2024-12-31", isin="INE002A01018")
+    assert len(urls) == 2, "2005-2014 / 2015-2024: two ten-year V3 windows"
+    assert "/v3/historical-candle/" in urls[0]
+    assert "/days/1/2014-12-31/2005-01-01" in urls[0]
+    assert "/days/1/2024-12-31/2015-01-01" in urls[1]
     assert sorted(df.index) == [
+        pd.Timestamp("2005-01-01"),
         pd.Timestamp("2015-01-01"),
-        pd.Timestamp("2019-01-01"),
-        pd.Timestamp("2023-01-01"),
     ]
 
 

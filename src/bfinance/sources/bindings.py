@@ -45,25 +45,7 @@ import asyncio
 from typing import Any, Callable, Dict, Mapping
 
 
-def _run_async(coro):
-    """Bridge to sync, matching ``nse.bhavcopy._run_async`` and ``Ticker._run_async``.
-
-    When an event loop is already running in this thread the coroutine is handed to a
-    one-worker thread, because ``asyncio.run`` cannot nest. The thread is joined before
-    returning, so the value is fully materialised at the call site rather than escaping
-    into the caller's frame.
-    """
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
+from bfinance.utils.async_bridge import run_async as _run_async
 
 
 def _resolved(value: Any) -> Any:

@@ -678,6 +678,15 @@ class Ticker:
                 )
         return self._profile
 
+    @property
+    def profile(self) -> CompanyProfile:
+        """Return the company's fundamental profile (cached on success; respects active policy)."""
+        return self._ensure_profile(force_refresh=False)
+
+    def get_profile(self, *, force_refresh: bool = False) -> CompanyProfile:
+        """Return the company's fundamental profile, optionally forcing a live refresh."""
+        return self._ensure_profile(force_refresh=force_refresh)
+
     def _read_statement(
         self, statement: FinancialStatement, label: str
     ) -> Tuple[pd.DataFrame, Optional[str]]:

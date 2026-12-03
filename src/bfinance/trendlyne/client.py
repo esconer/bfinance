@@ -3181,19 +3181,7 @@ def _parse_retry_after(response: httpx.Response) -> Optional[float]:
     return min(delay, _MAX_RETRY_AFTER_SEC)
 
 
-def _run_async(coro):
-    """Bridge to sync, matching ``Ticker._run_async`` and ``MarketLensClient`` semantics."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        loop = None
-
-    if loop and loop.is_running():
-        import concurrent.futures
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
-    return asyncio.run(coro)
+from bfinance.utils.async_bridge import run_async as _run_async
 
 
 # ------------------------------------------------------------------ client

@@ -582,14 +582,14 @@ def build_default() -> Registry:
         )
     )
 
-    # -- Upstox Public V2 (1-req ISIN-keyed Equities + ETFs) ------------------ #
+    # -- Upstox Public V3 (1-req ISIN-keyed Equities + ETFs) ------------------ #
     registry.register(
         SourceSpec(
             name="upstox-ohlc",
             capabilities=("price_history",),
             bases=(Basis.SPLIT_ADJUSTED,),
             note=(
-                "Upstox Public V2 daily historical candles keyed by ISIN (NSE_EQ / BSE_EQ). "
+                "Upstox Public V3 daily historical candles keyed by ISIN (NSE_EQ / BSE_EQ). "
                 "1 HTTP call covers both equities and ETFs; split-adjusted at source."
             ),
             provides=("Open", "High", "Low", "Close", "Volume"),

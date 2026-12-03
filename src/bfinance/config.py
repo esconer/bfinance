@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
-from dataclasses import dataclass
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Iterator, Literal, Optional, Union
 
 Policy = Literal["lake_first", "lake_only", "live_only"]
 VALID_POLICIES = ("lake_first", "lake_only", "live_only")
@@ -27,6 +29,9 @@ class RuntimeConfig:
 
 _LOCK = threading.Lock()
 _CONFIG: Optional[RuntimeConfig] = None
+_POLICY_OVERRIDE: contextvars.ContextVar[Optional[Policy]] = contextvars.ContextVar(
+    "bfinance_policy_override", default=None
+)
 
 
 def _default_from_env() -> RuntimeConfig:
@@ -51,7 +56,32 @@ def get_config() -> RuntimeConfig:
     with _LOCK:
         if _CONFIG is None:
             _CONFIG = _default_from_env()
-        return _CONFIG
+        cfg = _CONFIG
+    override = _POLICY_OVERRIDE.get()
+    if override is not None and override != cfg.policy:
+        return replace(cfg, policy=override)
+    return cfg
+
+
+@contextmanager
+def policy(mode: Policy) -> Iterator[RuntimeConfig]:
+    """Task- and thread-safe context manager to override routing policy for a single scope.
+
+    Example::
+
+        with bf.policy("lake_first"):
+            profile = bf.Ticker("TCS.NS").profile
+    """
+    if mode not in VALID_POLICIES:
+        raise ValueError(f"policy must be one of {VALID_POLICIES}, got {mode!r}")
+    base = get_config()
+    if mode == "lake_only" and base.lake_dir is None and not base.lake_url:
+        raise ValueError("policy='lake_only' requires either lake_dir or lake_url.")
+    tok = _POLICY_OVERRIDE.set(mode)
+    try:
+        yield get_config()
+    finally:
+        _POLICY_OVERRIDE.reset(tok)
 
 
 def configure(
