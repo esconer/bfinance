@@ -248,7 +248,7 @@ def suite3(client: httpx.Client) -> None:
                 pass
     print(f"**RELIANCE 2024-01-01 -> 2026-11-24:** V2 rows={len(c2)}, V3 rows={len(c3)}, "
           f"common dates={len(common)}, only-V2={len(set(d2)-set(d3))}, only-V3={len(set(d3)-set(d2))}")
-    print(f"max |V2-V3| by field: " + ", ".join(f"{k}={v:g}" for k, v in maxdiff.items()) + "\n")
+    print("max |V2-V3| by field: " + ", ".join(f"{k}={v:g}" for k, v in maxdiff.items()) + "\n")
 
     def integrity(tag: str, candles: list) -> None:
         offsets = sorted({c[0][-6:] for c in candles if len(c[0]) >= 6 and c[0][-6] in "+-"})

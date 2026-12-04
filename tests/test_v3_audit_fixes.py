@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import io
 from unittest.mock import MagicMock
 
@@ -10,7 +9,6 @@ import httpx
 import pandas as pd
 import pytest
 
-import bfinance as bf
 from bfinance.config import get_config, policy
 from bfinance.lake.client import LakeClient
 from bfinance.market.fast_info import FastInfo
