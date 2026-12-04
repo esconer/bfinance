@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextvars
 from typing import Coroutine, TypeVar
 
 T = TypeVar("T")
@@ -16,6 +17,7 @@ def run_async(coro: Coroutine[object, object, T]) -> T:
     except RuntimeError:
         loop = None
     if loop and loop.is_running():
+        ctx = contextvars.copy_context()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coro)).result()
+            return executor.submit(ctx.run, asyncio.run, coro).result()
     return asyncio.run(coro)

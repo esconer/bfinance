@@ -58,7 +58,9 @@ class FastInfo:
                  history: Any = None):
         self._profile = profile
         self._r = profile.ratios
-        self._cmp = self._r.current_price or latest_price or 0.0
+        self._cmp: Optional[float] = (
+            self._r.current_price if self._r.current_price is not None else latest_price
+        )
         # Already-fetched chart/history series; no extra network fan-out.
         self._history = history
 
@@ -90,11 +92,11 @@ class FastInfo:
         return "EQUITY"
 
     @property
-    def last_price(self) -> float:
+    def last_price(self) -> Optional[float]:
         return self._cmp
 
     @property
-    def regular_market_price(self) -> float:
+    def regular_market_price(self) -> Optional[float]:
         """yfinance alias for last_price (finengine reads this as fallback)."""
         return self._cmp
 
@@ -150,7 +152,7 @@ class FastInfo:
     @property
     def shares(self) -> Optional[int]:
         mcap = self.market_cap
-        return int(mcap / self._cmp) if (mcap and self._cmp > 0) else None
+        return int(mcap / self._cmp) if (mcap and self._cmp is not None and self._cmp > 0) else None
 
     @property
     def fifty_day_average(self) -> Optional[float]:

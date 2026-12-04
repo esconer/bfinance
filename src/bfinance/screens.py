@@ -320,8 +320,8 @@ class Screen:
                     matches.append({
                         "Symbol": ticker.symbol,
                         "Name": r.get("shortName", ticker.symbol),
-                        "Price": r.get("currentPrice", 0.0),
-                        "MarketCap_Cr": r.get("marketCapInCr", 0.0),
+                        "Price": r.get("currentPrice"),
+                        "MarketCap_Cr": r.get("marketCapInCr"),
                         "PE": r.get("trailingPE"),
                         "ROCE_%": r.get("returnOnCapitalEmployed"),
                         # `is not None`, not truthiness: a genuine ROE of 0.0% is a real
@@ -346,10 +346,10 @@ class Screen:
             return pd.DataFrame(columns=["Symbol", "Name", "Price", "MarketCap_Cr", "PE", "ROCE_%", "ROE_%", "DivYield_%", "BookValue"])
 
         df = pd.DataFrame(matches)
-        df.sort_values(by="MarketCap_Cr", ascending=False, inplace=True)
+        df = df.sort_values(by="MarketCap_Cr", ascending=False)
         if max_stocks is not None:
             df = df.head(max_stocks)
-        df.reset_index(drop=True, inplace=True)
+        df = df.reset_index(drop=True)
         return df
 
     def __repr__(self) -> str:

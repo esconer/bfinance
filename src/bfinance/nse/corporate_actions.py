@@ -964,7 +964,7 @@ def actions_frame(
     if records:
         frame = pd.DataFrame.from_dict(records, orient="index")[list(ACTION_COLUMNS)].astype(float)
         frame.index = pd.DatetimeIndex(list(records), name="Date")
-        frame.sort_index(inplace=True)
+        frame = frame.sort_index()
     else:
         frame = pd.DataFrame(
             {c: pd.Series(dtype=float) for c in ACTION_COLUMNS}, index=index

@@ -291,14 +291,14 @@ async def _download_batch_async(
     if group_by.lower() == "ticker":
         # MultiIndex DataFrame with (Ticker, Price)
         combined = pd.concat(data_frames, axis=1)
-        combined.sort_index(axis=1, inplace=True)
+        combined = combined.sort_index(axis=1)
         combined.columns.names = ["Ticker", "Price"]
         return _yf_naive(combined)
 
     # Default group_by='column': MultiIndex DataFrame with (Price, Ticker) e.g. ('Close', 'RELIANCE')
     combined = pd.concat(data_frames, axis=1)
     combined.columns = combined.columns.swaplevel(0, 1)
-    combined.sort_index(axis=1, inplace=True)
+    combined = combined.sort_index(axis=1)
     combined.columns.names = ["Price", "Ticker"]
     return _yf_naive(combined)
 

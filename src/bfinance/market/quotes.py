@@ -274,11 +274,13 @@ class QuoteEngine:
         """
         r = profile.ratios
         symbol = profile.symbol
-        cmp = r.current_price or latest_price or 0.0
+        cmp: Optional[float] = (
+            r.current_price if r.current_price is not None else latest_price
+        )
 
         # Estimate shares outstanding: Market Cap (in Cr * 1e7) / CMP
         mcap_inr = (r.market_cap * 1e7) if r.market_cap else None
-        shares_out = int(mcap_inr / cmp) if (mcap_inr and cmp > 0) else None
+        shares_out = int(mcap_inr / cmp) if (mcap_inr and cmp is not None and cmp > 0) else None
 
         name_upper = (profile.name or "").upper()
         sym_upper = (symbol or "").upper()
@@ -333,7 +335,7 @@ class QuoteEngine:
                     _eps = float(_pnl_eps)
             except Exception:
                 pass
-        if _eps is None and r.stock_pe and cmp > 0:
+        if _eps is None and r.stock_pe and cmp is not None and cmp > 0:
             try:
                 _eps = float(cmp / r.stock_pe)
             except Exception:
@@ -407,7 +409,7 @@ class QuoteEngine:
             # it is a divide-by-zero guard, and book value of 0.00 must yield None, not a
             # ZeroDivisionError.
             "priceToBook": r.price_to_book if r.price_to_book is not None
-            else (round(cmp / r.book_value, 2) if r.book_value and cmp > 0 else None),
+            else (round(cmp / r.book_value, 2) if r.book_value and cmp is not None and cmp > 0 else None),
             "bookValue": r.book_value,
             "dividendYield": r.dividend_yield if r.dividend_yield is not None else None,
             "dividendYieldPercent": r.dividend_yield,
@@ -469,7 +471,7 @@ class QuoteEngine:
         _mrq = _latest_period_end(profile.quarters.headers)
         if _mrq is not None:
             info["mostRecentQuarter"] = _period_epoch(_mrq)
-        if _prev_close is not None and cmp > 0:
+        if _prev_close is not None and cmp is not None and cmp > 0:
             # Same basis as yfinance: regularMarketPrice - regularMarketPreviousClose.
             # `cmp > 0` guards the no-price profile, where cmp falls back to 0.0 and the
             # difference would be -previous_close rather than a real session change.
@@ -496,7 +498,7 @@ def build_history_metadata(symbol: str, history: Any = None,
     closes = _close_list(history)
     last_close: Optional[float] = float(closes[-1]) if closes else None
     prev_close = previous_close_from_history(history) if history is not None else None
-    cmp_ = current_price or last_close or 0.0
+    cmp_: Optional[float] = current_price if current_price is not None else last_close
 
     first_ts: Optional[int] = None
     try:

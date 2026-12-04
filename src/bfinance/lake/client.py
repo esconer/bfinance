@@ -12,6 +12,7 @@ Zero Python dependency on `bfinance-datalake` (clean MIT / AGPL separation).
 from __future__ import annotations
 
 import asyncio
+import atexit
 import hashlib
 import io
 import json
@@ -87,6 +88,32 @@ _FACTOR_VIX_INDEX = "INDIA VIX"
 _FACTOR_SMALL_INDEX = "NIFTY SMALLCAP 250"
 _FACTOR_MID_INDEX = "NIFTY MIDCAP 150"
 _FACTOR_LARGE_INDEX = "NIFTY 50"
+
+# Canonical Yahoo Finance / yfinance Indian index tickers -> NSE Lake IndexName
+_INDEX_SYMBOL_ALIASES: Dict[str, str] = {
+    "^NSEI": "NIFTY 50",
+    "NIFTY": "NIFTY 50",
+    "NIFTY50": "NIFTY 50",
+    "NIFTY 50": "NIFTY 50",
+    "^NSEBANK": "NIFTY BANK",
+    "BANKNIFTY": "NIFTY BANK",
+    "NIFTY BANK": "NIFTY BANK",
+    "^NSMIDCP": "NIFTY NEXT 50",
+    "^CRSLDX": "NIFTY 500",
+    "^INDIAVIX": "INDIA VIX",
+    "INDIAVIX": "INDIA VIX",
+    "INDIA VIX": "INDIA VIX",
+    "^CNXIT": "NIFTY IT",
+    "^CNXAUTO": "NIFTY AUTO",
+    "^CNXPHARMA": "NIFTY PHARMA",
+    "^CNXFMCG": "NIFTY FMCG",
+    "^CNXMETAL": "NIFTY METAL",
+    "^CNXREALTY": "NIFTY REALTY",
+    "^CNXENERGY": "NIFTY ENERGY",
+    "^CNXINFRA": "NIFTY INFRASTRUCTURE",
+    "^CNXMEDIA": "NIFTY MEDIA",
+    "^CNXPSUBANK": "NIFTY PSU BANK",
+}
 _FACTOR_SECTORS: Dict[str, str] = {
     "SEC_BANK": "NIFTY BANK",
     "SEC_IT": "NIFTY IT",
@@ -378,10 +405,10 @@ class LakeClient:
 
         # Remote pack state (HTTP pool created lazily so local-only reads allocate no sockets)
         self._http_client: Optional[httpx.Client] = None
-        self._cdn_urls: Dict[str, Tuple[float, str]] = {}
+        self._cdn_urls: OrderedDict[str, Tuple[float, str]] = OrderedDict()
         self._remote_index: Dict[str, Optional[dict]] = {}
-        self._remote_dossiers: Dict[str, Dict[str, pd.DataFrame]] = {}
-        self._remote_tables: Dict[str, pd.DataFrame] = {}
+        self._remote_dossiers: OrderedDict[str, Dict[str, pd.DataFrame]] = OrderedDict()
+        self._remote_tables: OrderedDict[str, pd.DataFrame] = OrderedDict()
 
     @property
     def _http(self) -> httpx.Client:
@@ -405,6 +432,20 @@ class LakeClient:
             self.lake_dir
             and (self.lake_dir / "actions" / "nse_corporate_actions.parquet").exists()
         )
+
+    def __enter__(self) -> "LakeClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    @staticmethod
+    def resolve_index_alias(symbol: Union[str, int]) -> Optional[str]:
+        """Map Yahoo/shorthand Indian index tickers (e.g. '^NSEI') to Lake IndexName, or None."""
+        raw = str(symbol or "").strip().upper()
+        if not raw:
+            return None
+        return _INDEX_SYMBOL_ALIASES.get(raw)
 
     def close(self) -> None:
         with self._lock:
@@ -715,9 +756,15 @@ class LakeClient:
                     loc = resp.headers.get("Location") or resp.headers.get("location")
                     if loc:
                         self._cdn_urls[gh_url] = (now, loc)
+                        self._cdn_urls.move_to_end(gh_url)
+                        if len(self._cdn_urls) > 256:
+                            self._cdn_urls.popitem(last=False)
                         return loc
                 if resp.status_code == 404:
                     self._cdn_urls[gh_url] = (now, "")
+                    self._cdn_urls.move_to_end(gh_url)
+                    if len(self._cdn_urls) > 256:
+                        self._cdn_urls.popitem(last=False)
                     return ""
             except Exception:
                 pass
@@ -746,7 +793,7 @@ class LakeClient:
                 self._remote_index[exch] = None
                 return None
             try:
-                r = self._http.get(cdn, follow_redirects=True)
+                r = self._http_get_with_retry(cdn, follow_redirects=True)
                 if r.status_code == 200:
                     data = r.json()
                     self._remote_index[exch] = data
@@ -757,15 +804,42 @@ class LakeClient:
                     return data
             except Exception as exc:
                 logger.debug("Remote lake index fetch failed: %s", exc)
-            self._remote_index[exch] = None
+            # Do NOT permanently cache None on transient failure so later calls can recover.
             return None
+
+    def _http_get_with_retry(
+        self,
+        url: str,
+        *,
+        headers: Optional[Dict[str, str]] = None,
+        follow_redirects: bool = True,
+        max_retries: int = 3,
+    ) -> httpx.Response:
+        last_exc: Optional[Exception] = None
+        for attempt in range(max(1, int(max_retries))):
+            try:
+                resp = self._http.get(url, headers=headers, follow_redirects=follow_redirects)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt < max_retries - 1:
+                    time.sleep(min(0.4 * (2**attempt), 2.5))
+                    continue
+                raise
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
+                time.sleep(min(0.4 * (2**attempt), 2.5))
+                continue
+            return resp
+        assert last_exc is not None
+        raise last_exc
 
     def _fetch_pack_parquet(self, pack_name: str, offset: int, length: int) -> pd.DataFrame:
         _require_pyarrow()
         cdn = self._resolve_cdn_url(pack_name)
         if not cdn:
             return pd.DataFrame()
-        r = self._http.get(cdn, headers={"Range": f"bytes={offset}-{offset + length - 1}"}, follow_redirects=True)
+        r = self._http_get_with_retry(
+            cdn, headers={"Range": f"bytes={offset}-{offset + length - 1}"}, follow_redirects=True
+        )
         if r.status_code not in (200, 206):
             raise UpstreamServiceError(f"Lake pack fetch failed (HTTP {r.status_code}) for {pack_name}")
         return pd.read_parquet(io.BytesIO(r.content))
@@ -778,6 +852,8 @@ class LakeClient:
             return pd.DataFrame()
         with self._lock:
             cached = self._remote_tables.get(rel_path)
+            if cached is not None:
+                self._remote_tables.move_to_end(rel_path)
         if cached is not None:
             return cached.copy()
         _require_pyarrow()
@@ -785,12 +861,15 @@ class LakeClient:
         cdn = self._resolve_cdn_url(asset_name)
         if not cdn:
             return pd.DataFrame()
-        r = self._http.get(cdn, follow_redirects=True)
+        r = self._http_get_with_retry(cdn, follow_redirects=True)
         if r.status_code != 200:
             return pd.DataFrame()
         df = pd.read_parquet(io.BytesIO(r.content))
         with self._lock:
             self._remote_tables[rel_path] = df
+            self._remote_tables.move_to_end(rel_path)
+            if len(self._remote_tables) > 32:
+                self._remote_tables.popitem(last=False)
         return df.copy()
 
     # ------------------------------------------------------------ History & Actions
@@ -910,7 +989,8 @@ class LakeClient:
         if df.empty:
             return pd.DataFrame()
         out = df.set_index("Date")
-        out.index = pd.DatetimeIndex(out.index, name="Date")
+        idx = pd.DatetimeIndex(out.index, name="Date")
+        out.index = idx.as_unit("ns") if hasattr(idx, "as_unit") else idx
         out.attrs["bfinance_provenance"] = "bfinance_lake_local" if self.has_local else "bfinance_lake_remote"
         out.attrs["bfinance_synthetic_ohlc"] = False
         out.attrs["bfinance_symbol"] = ident.symbol
@@ -976,6 +1056,7 @@ class LakeClient:
         with self._lock:
             ident = self.resolve(query)
             if ident.symbol in self._remote_dossiers:
+                self._remote_dossiers.move_to_end(ident.symbol)
                 return self._remote_dossiers[ident.symbol]
             idx = self._load_remote_index("nse")
             if not idx:
@@ -986,12 +1067,17 @@ class LakeClient:
             cdn = self._resolve_cdn_url("by_ticker__nse_dossier.pack")
             if not cdn:
                 return {}
-            r = self._http.get(cdn, headers={"Range": f"bytes={loc[0]}-{loc[0] + loc[1] - 1}"}, follow_redirects=True)
+            r = self._http_get_with_retry(
+                cdn, headers={"Range": f"bytes={loc[0]}-{loc[0] + loc[1] - 1}"}, follow_redirects=True
+            )
             if r.status_code not in (200, 206):
                 return {}
             payload = json.loads(zlib.decompress(r.content).decode("utf-8"))
             res = {k: pd.DataFrame(v) for k, v in payload.items()}
             self._remote_dossiers[ident.symbol] = res
+            self._remote_dossiers.move_to_end(ident.symbol)
+            if len(self._remote_dossiers) > 64:
+                self._remote_dossiers.popitem(last=False)
             return res
 
     def fundamentals(self, query: Union[str, int], *, period_type: Optional[str] = None, as_of: Optional[Union[str, date]] = None) -> pd.DataFrame:
@@ -1384,7 +1470,8 @@ class LakeClient:
         date_col = _first_col(df, (_C_DATE, "IndexDate"))
         if idx_col is None or date_col is None:
             return pd.DataFrame()
-        wanted = str(index_name).strip().upper()
+        raw_wanted = str(index_name).strip().upper()
+        wanted = _INDEX_SYMBOL_ALIASES.get(raw_wanted, raw_wanted)
         sub = df[df[idx_col].astype(str).str.strip().str.upper() == wanted].copy()
         if sub.empty:
             return pd.DataFrame()
@@ -1395,7 +1482,8 @@ class LakeClient:
         if end is not None:
             sub = sub[sub[date_col] <= pd.Timestamp(end).normalize()]
         out = sub.set_index(date_col)
-        out.index = pd.DatetimeIndex(out.index, name="Date")
+        idx = pd.DatetimeIndex(out.index, name="Date")
+        out.index = idx.as_unit("ns") if hasattr(idx, "as_unit") else idx
         out.attrs["bfinance_provenance"] = "bfinance_lake_indices"
         out.attrs["bfinance_index_name"] = wanted
         return out
@@ -1909,7 +1997,7 @@ class LakeClient:
         idx_df = self.index_history("NIFTY 50", start=start, end=end)
         if not idx_df.empty:
             dts = pd.DatetimeIndex(idx_df.index.unique().sort_values(), name="Date")
-            return dts if include_weekends else dts[dts.weekday < 5]
+            return dts if include_weekends else dts[dts.day_of_week < 5]
         if self.has_local:
             try:
                 clauses: List[str] = []
@@ -1924,7 +2012,7 @@ class LakeClient:
                 res = self.sql(f"SELECT DISTINCT Date FROM equities_nse{where} ORDER BY Date", params or None)
                 if not res.empty:
                     dts = pd.DatetimeIndex(pd.to_datetime(res["Date"]).dt.normalize().unique().sort_values(), name="Date")
-                    return dts if include_weekends else dts[dts.weekday < 5]
+                    return dts if include_weekends else dts[dts.day_of_week < 5]
             except Exception:
                 pass
         return pd.DatetimeIndex([], name="Date")
@@ -2311,6 +2399,26 @@ class LakeClient:
 
     # ------------------------------------------------------------ Atomic Profile Sync
 
+    def mf_nav(
+        self,
+        scheme_code: Optional[Union[str, int]] = None,
+        *,
+        search: Optional[str] = None,
+        category: Optional[str] = None,
+        amc: Optional[str] = None,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        limit: int = 50,
+    ) -> pd.DataFrame:
+        """Convenience alias for AMFI mutual fund NAV queries.
+
+        When ``scheme_code`` is provided, returns daily NAV history via :meth:`mutual_fund`;
+        otherwise returns the latest scheme catalog/NAV snapshot via :meth:`mutual_funds`.
+        """
+        if scheme_code is not None:
+            return self.mutual_fund(scheme_code, start=start, end=end)
+        return self.mutual_funds(search=search, category=category, amc=amc, limit=limit)
+
     async def sync_async(self, *, profile: SyncProfile = "core_longterm", concurrency: int = 4) -> Dict[str, Any]:
         """Delta-sync Parquet files from `lake_url` into `lake_dir` with SHA-256 verification and atomic swap."""
         if not self.lake_dir or not self.lake_url:
@@ -2403,6 +2511,9 @@ def reset_default_lake() -> None:
         if _DEFAULT_LAKE is not None:
             _DEFAULT_LAKE.close()
             _DEFAULT_LAKE = None
+
+
+atexit.register(reset_default_lake)
 
 
 def sync_lake(*, profile: SyncProfile = "core_longterm", concurrency: int = 4) -> Dict[str, Any]:

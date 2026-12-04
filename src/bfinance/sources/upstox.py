@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Any, AsyncIterator, List, Optional, Tuple, Union
@@ -103,12 +104,14 @@ class UpstoxClient:
         *,
         timeout: float = 20.0,
         min_request_interval_ms: float = 150.0,
+        max_retries: int = 3,
         proxy: Optional[str] = None,
         token: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
     ) -> None:
         self.timeout = timeout
         self.min_request_interval_ms = min_request_interval_ms
+        self.max_retries = max(1, int(max_retries))
         self.token = token if token is not None else os.environ.get("UPSTOX_ACCESS_TOKEN")
         self._transport = transport
         self._pool = LoopClientPool(timeout=timeout, proxy=proxy)
@@ -155,11 +158,24 @@ class UpstoxClient:
                     f"{BASE_URL}/v3/historical-candle/{instrument_key}/days/1/"
                     f"{win_end:%Y-%m-%d}/{cur_start:%Y-%m-%d}"
                 )
-                await pace_host_async(BASE_URL, self.min_request_interval_ms)
-                try:
-                    resp = await client.get(url, headers=headers)
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    raise UpstreamServiceError(f"Upstox V3 transport error for {symbol}: {exc}") from exc
+                resp: Optional[httpx.Response] = None
+                last_exc: Optional[Exception] = None
+                for attempt in range(self.max_retries):
+                    await pace_host_async(BASE_URL, self.min_request_interval_ms)
+                    try:
+                        resp = await client.get(url, headers=headers)
+                    except (httpx.TimeoutException, httpx.TransportError) as exc:
+                        last_exc = exc
+                        if attempt < self.max_retries - 1:
+                            await asyncio.sleep(min(0.5 * (2**attempt), 4.0) + random.uniform(0.0, 0.25))
+                            continue
+                        raise UpstreamServiceError(f"Upstox V3 transport error for {symbol}: {exc}") from exc
+                    if 500 <= resp.status_code <= 599 and attempt < self.max_retries - 1:
+                        await asyncio.sleep(min(0.5 * (2**attempt), 4.0) + random.uniform(0.0, 0.25))
+                        continue
+                    break
+                if resp is None:
+                    raise UpstreamServiceError(f"Upstox V3 transport error for {symbol}: {last_exc}")
 
                 if resp.status_code == 429:
                     raise RateLimitExceededError(f"Upstox V3 rate limited (HTTP 429) for {symbol}")

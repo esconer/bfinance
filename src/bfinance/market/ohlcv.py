@@ -202,7 +202,7 @@ def _localize_ist(df: pd.DataFrame) -> pd.DataFrame:
     else:
         df.index = df.index.tz_convert(IST)
     df.index.name = "Date"
-    df.sort_index(inplace=True)
+    df = df.sort_index()
     return df
 
 
@@ -325,7 +325,13 @@ def _split_adjustment_factor(index: pd.DatetimeIndex, splits) -> pd.Series:
     )
     # side="left" -> first bar at or after the ex-date, so the prefix strictly BEFORE it (the
     # bars the event restates) is the part that carries 1/S. The ex-date bar itself does not.
-    positions = np.searchsorted(index.asi8, dates.asi8, side="left")
+    # Normalize both indices to identical nanosecond resolution before .asi8 comparison:
+    # Parquet/DuckDB Lake frames arrive as datetime64[ms] (~1e12) while NSE corporate-actions
+    # ex-dates arrive as datetime64[ns] (~1e18), which otherwise places every historical split
+    # after every bar and divides current prices by the full cumulative split factor.
+    idx_ns = index.as_unit("ns") if hasattr(index, "as_unit") else index
+    dates_ns = dates.as_unit("ns") if hasattr(dates, "as_unit") else dates
+    positions = np.searchsorted(idx_ns.asi8, dates_ns.asi8, side="left")
     multipliers = np.ones(len(index) + 1, dtype=float)
     for position, ratio in zip(positions, ratios.to_numpy(dtype=float)):
         if position > 0:
@@ -408,7 +414,7 @@ def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     """Resample daily bars to weekly (Monday-labeled) or monthly bars."""
     saved_attrs = dict(df.attrs)
     if rule == "weekly":
-        keys = df.index.normalize() - pd.to_timedelta(df.index.weekday, unit="D")
+        keys = df.index.normalize() - pd.to_timedelta(df.index.day_of_week, unit="D")
     else:
         keys = df.index.normalize().to_period("M").to_timestamp()
         if getattr(df.index, "tz", None) is not None:
@@ -433,7 +439,7 @@ def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
             agg[col] = "max"
     out = df.groupby(keys).agg(agg)
     out.index.name = "Date"
-    out.sort_index(inplace=True)
+    out = out.sort_index()
     if "Volume" in out.columns:
         out["Volume"] = out["Volume"].fillna(0).astype(np.int64)
     out.attrs = saved_attrs
@@ -1883,7 +1889,13 @@ class OHLCVEngine:
         actions_extra: dict = {}
         splits_history = None
         dividends_history = None
-        if fetch_actions:
+        is_index_frame = bool(price_record.get("is_index") or bars.attrs.get("bfinance_is_index"))
+        if is_index_frame:
+            df["Dividends"] = 0.0
+            df["Stock Splits"] = 0.0
+            actions_source = ACTIONS_SOURCE_NONE
+            actions_detail = "index series has no equity corporate actions (splits/dividends)"
+        elif fetch_actions:
             # Real dividends/splits with true ex-dates from NSE's own corporate-actions feed.
             #
             # The whole history is requested, not the bar window, and that is deliberate: the feed
@@ -1970,7 +1982,7 @@ class OHLCVEngine:
             symbol, auto_adjust=auto_adjust, actions_source=actions_source,
             actions_detail=actions_detail,
         )
-        if auto_adjust:
+        if auto_adjust and not is_index_frame:
             # The refusals that could not be decided locally, now that the feed has answered.
             # Placed BEFORE any column is scaled so a refusal can never leave a half-adjusted
             # frame behind it, and before `scaled` so the share-count work below is not done for a
@@ -2185,7 +2197,7 @@ class OHLCVEngine:
             df = df[df.index < end_ts]
 
         if not keepna:
-            df.dropna(how="all", inplace=True)
+            df = df.dropna(how="all")
 
         if resample is not None and not df.empty:
             df = _resample_ohlcv(df, resample)
@@ -3030,6 +3042,28 @@ class OHLCVEngine:
         start_iso, end_iso = start_ts.strftime("%Y-%m-%d"), end_ts.strftime("%Y-%m-%d")
         try:
             lake = default_lake()
+            idx_alias = lake.resolve_index_alias(symbol)
+            if idx_alias is not None:
+                lake_df = await asyncio.to_thread(
+                    lake.index_history, idx_alias, start=start_iso, end=end_iso
+                )
+                if lake_df is not None and not lake_df.empty:
+                    if "Volume" not in lake_df.columns:
+                        lake_df = lake_df.copy()
+                        lake_df["Volume"] = 0
+                    required = tuple(requires) if requires else ("Open", "High", "Low", "Close")
+                    bars = self._tidy_bars(symbol, lake_df, dict(lake_df.attrs), label="lake_index", required=required)
+                    bars.attrs["bfinance_is_index"] = True
+                    state = _mirror_state(source="lake_local" if lake.has_local else "lake_remote")
+                    rec = {
+                        "source": "lake-primary",
+                        "attempts": [{"source": "lake-primary", "outcome": "served", "called": True, "reason": "", "basis": "reported"}],
+                        "degraded": False,
+                        "detail": f"served index {idx_alias!r} from bfinance.lake (authoritative NSE index Parquet)",
+                        "vendor_adjusted": True,
+                        "is_index": True,
+                    }
+                    return bars, state, rec, {"truncated": False, "detail": ""}
             lake_df = await asyncio.to_thread(
                 lake.history, symbol, start=start_iso, end=end_iso, mode="raw"
             )

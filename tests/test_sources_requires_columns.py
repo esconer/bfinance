@@ -781,7 +781,9 @@ class TestInfoMakesANarrowRequest:
             "quote"
         )
         assert info["fiftyDayAverage"] is None
-        assert info["currentPrice"] == 0.0 or info["currentPrice"] is not None
+        assert info["currentPrice"] is None, (
+            "an honest None, never a fabricated 0.0 when both profile price and history are absent"
+        )
 
     def test_info_propagates_the_failure_when_raise_errors_is_set(self):
         """``raise_errors=True`` must still raise, narrow request or not."""

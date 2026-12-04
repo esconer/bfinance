@@ -687,6 +687,11 @@ class Ticker:
         """Return the company's fundamental profile, optionally forcing a live refresh."""
         return self._ensure_profile(force_refresh=force_refresh)
 
+    @property
+    def ratios(self) -> Any:
+        """Return the company's TopRatios model (convenience alias for ``self.profile.ratios``)."""
+        return self.profile.ratios
+
     def _read_statement(
         self, statement: FinancialStatement, label: str
     ) -> Tuple[pd.DataFrame, Optional[str]]:

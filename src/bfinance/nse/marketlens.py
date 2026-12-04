@@ -309,8 +309,8 @@ class MarketLensClient:
             index=pd.DatetimeIndex(index),
         )
         out.index.name = "Date"
-        out.sort_index(inplace=True)
-        out.dropna(subset=["Close"], inplace=True)
+        out = out.sort_index()
+        out = out.dropna(subset=["Close"])
 
         if out.empty:
             raise TickerNotFoundError(

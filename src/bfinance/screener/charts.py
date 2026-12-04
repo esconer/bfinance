@@ -93,6 +93,6 @@ class ScreenerChartEngine:
         df = pd.DataFrame(series_dict)
         if not df.empty:
             df.index = pd.to_datetime(df.index)
-            df.sort_index(inplace=True)
+            df = df.sort_index()
             df.index.name = "Date"
         return _publish(df)
