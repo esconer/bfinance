@@ -128,6 +128,7 @@ from bfinance.utils.exceptions import (
     TickerNotFoundError,
     UpstreamServiceError,
 )
+from bfinance.utils.http import LoopClientPool, is_html_holiday_payload
 from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
@@ -764,9 +765,14 @@ def parse_index_close_csv(
         ParsingError: the header is missing, or is missing a required field.
         IndexNotFoundError: ``index`` is not among the names in this file.
     """
-    frame = pd.read_csv(
-        io.StringIO(csv_text), dtype=str, keep_default_na=False, na_values=[]
-    )
+    try:
+        frame = pd.read_csv(
+            io.StringIO(csv_text), dtype=str, keep_default_na=False, na_values=[]
+        )
+    except (pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise ParsingError(
+            f"ind_close_all CSV{(' for ' + url) if url else ''} could not be tokenized as CSV: {exc}"
+        ) from exc
     frame = frame.drop(columns=[c for c in frame.columns if str(c).startswith("Unnamed:")])
 
     missing = [raw for raw in RAW_FIELDS if raw not in frame.columns]
@@ -998,6 +1004,16 @@ class HttpSource:
         self.min_request_interval_ms = min_request_interval_ms
         # Retained as a legacy seam; pacing now reserves slots in bfinance.utils.pacing.
         self._last_request_time = 0.0
+        self._pool = LoopClientPool(
+            timeout=self.timeout,
+            proxy=self.proxy,
+            follow_redirects=True,
+            client_factory=lambda **kw: httpx.AsyncClient(**kw),
+        )
+
+    async def aclose(self) -> None:
+        """Close the warm keep-alive client bound to the current event loop."""
+        await self._pool.aclose()
 
     @staticmethod
     def _headers() -> Dict[str, str]:
@@ -1018,9 +1034,7 @@ class HttpSource:
         for attempt in range(self.max_retries):
             await self._throttle_pacing(url)
             try:
-                async with httpx.AsyncClient(
-                    timeout=self.timeout, proxy=self.proxy, follow_redirects=True
-                ) as client:
+                async with self._pool.session() as client:
                     response = await client.get(url, headers=self._headers())
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
@@ -1049,7 +1063,15 @@ class HttpSource:
                     f"NSE index archive returned unexpected HTTP {response.status_code} "
                     f"for {url}"
                 )
-            return response.content
+            content = response.content
+            content_type = response.headers.get("content-type", "")
+            if is_html_holiday_payload(content, content_type):
+                logger.debug(
+                    "nse_macro: HTTP 200 HTML holiday/not-found response for %s; treating as missing day",
+                    url,
+                )
+                return None
+            return content
 
         raise UpstreamServiceError(
             f"NSE index archive failed after {self.max_retries} attempts: {url}"
@@ -1389,12 +1411,27 @@ class MacroClient:
                         f"on_missing='skip' to tolerate weekends and exchange holidays."
                     )
                 continue
-            day_frame = parse_index_close_csv(
-                payload.decode("utf-8-sig", errors="replace"),
-                host=self.host,
-                url=url,
-                retrieved_utc=stamp,
-            )
+            try:
+                day_frame = parse_index_close_csv(
+                    payload.decode("utf-8-sig", errors="replace"),
+                    host=self.host,
+                    url=url,
+                    retrieved_utc=stamp,
+                )
+            except ParsingError:
+                if is_html_holiday_payload(payload):
+                    logger.debug(
+                        "nse_macro %s: HTML 200 payload treated as missing trading day (%s)",
+                        candidate, url,
+                    )
+                    missing.append(candidate.isoformat())
+                    if on_missing == "raise":
+                        raise TickerNotFoundError(
+                            f"NSE published no index close file for {candidate:%Y-%m-%d}. Use "
+                            f"on_missing='skip' to tolerate weekends and exchange holidays."
+                        )
+                    continue
+                raise
             dates_with_file.append(candidate.isoformat())
             if day_frame.empty:
                 continue

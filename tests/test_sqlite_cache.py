@@ -268,19 +268,14 @@ def test_category_defaults_to_general(temp_cache):
     assert cat == "general"
 
 
-# --------------------------------------------------------------- the :memory: trap, pinned
+# --------------------------------------------------------------- :memory: support
 
 
-def test_memory_path_is_not_a_usable_cache():
-    """
-    Pins the exact bug that made the old fixture a no-op.
-
-    This is a *characterisation* test, not a fix: ``SQLiteCache(":memory:")`` genuinely
-    cannot work, because ``_connect`` opens a new connection per call and every
-    ``:memory:`` database is private to its connection. It is pinned so that nobody
-    "fixes" a test by pointing a fixture back at ``":memory:"``.
-    """
-    c = SQLiteCache(db_path=":memory:", default_ttl_hours=1.0)
-    c.set("k", "v")
-    assert c.get("k") is None  # the table never survived to the next connection
+def test_memory_path_works_with_persistent_connection():
+    """``SQLiteCache(':memory:')`` keeps a persistent in-memory connection across calls."""
+    with SQLiteCache(db_path=":memory:", default_ttl_hours=1.0) as c:
+        c.set("k", "v")
+        assert c.get("k") == "v"
+        assert c.delete("k") is True
+        assert c.get("k") is None
 

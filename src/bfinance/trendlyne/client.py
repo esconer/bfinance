@@ -386,6 +386,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 from urllib.parse import quote_plus, unquote
 
 import httpx
+from bfinance.utils.http import LoopClientPool
 import numpy as np
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -3430,6 +3431,26 @@ class TrendlyneClient:
         #: robots-gated ``/member/`` route. A caller counting their WAF budget needs the number, not
         #: the claim.
         self._request_count: int = 0
+        self._pool: Optional[LoopClientPool] = None
+        self._pool_config: Optional[Tuple[float, Optional[str], Optional[httpx.AsyncBaseTransport]]] = None
+
+    def _get_pool(self) -> LoopClientPool:
+        config = (self.timeout, self.proxy, self.transport)
+        if self._pool is None or self._pool_config != config:
+            self._pool = LoopClientPool(
+                timeout=self.timeout,
+                proxy=self.proxy,
+                transport=self.transport,
+                follow_redirects=True,
+                client_factory=lambda **kw: httpx.AsyncClient(**kw),
+            )
+            self._pool_config = config
+        return self._pool
+
+    async def aclose(self) -> None:
+        """Close the warm keep-alive client bound to the current event loop."""
+        if self._pool is not None:
+            await self._pool.aclose()
 
     @property
     def request_count(self) -> int:
@@ -3557,16 +3578,9 @@ class TrendlyneClient:
         for attempt in range(self.max_retries):
             await self._throttle_pacing()
             self._request_count += 1
-            client_kwargs: Dict[str, Any] = {
-                "timeout": self.timeout,
-                "follow_redirects": True,
-            }
-            if self.proxy:
-                client_kwargs["proxy"] = self.proxy
-            if self.transport is not None:
-                client_kwargs["transport"] = self.transport
+            pool = self._get_pool()
             try:
-                async with httpx.AsyncClient(**client_kwargs) as client:
+                async with pool.session() as client:
                     response = await client.get(url, headers=self._headers(referer, xhr=xhr))
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc

@@ -177,6 +177,7 @@ import httpx
 import pandas as pd
 
 from bfinance.utils.async_bridge import run_async as _run_async
+from bfinance.utils.http import is_html_holiday_payload
 from bfinance.utils.exceptions import (
     ParsingError,
     RateLimitExceededError,
@@ -1236,7 +1237,16 @@ class BhavcopyClient:
                     f"for {url}"
                 )
 
-            return response.content
+            content = response.content
+            content_type = response.headers.get("content-type", "")
+            if is_html_holiday_payload(content, content_type):
+                logger.debug(
+                    "bhavcopy: HTTP 200 HTML holiday/not-found response for %s; treating as missing day",
+                    url,
+                )
+                return None
+
+            return content
 
         raise UpstreamServiceError(
             f"NSE bhavcopy archive failed after {self.max_retries} attempts: {url}"
@@ -1426,7 +1436,23 @@ class BhavcopyClient:
                             f"and exchange holidays."
                         )
                     continue
-                csv_text = unzip_bhavcopy(payload, url=url)
+                try:
+                    csv_text = unzip_bhavcopy(payload, url=url)
+                except ParsingError:
+                    if is_html_holiday_payload(payload):
+                        logger.debug(
+                            "bhavcopy %s %s: non-ZIP HTML 200 payload treated as missing trading day (%s)",
+                            candidate, clean_exchange, url,
+                        )
+                        missing.append(candidate.isoformat())
+                        if on_missing == "raise":
+                            raise TickerNotFoundError(
+                                f"NSE published no bhavcopy for {candidate:%Y-%m-%d} "
+                                f"({clean_exchange}). Use on_missing='skip' to tolerate weekends "
+                                f"and exchange holidays."
+                            )
+                        continue
+                    raise
                 day_frame = parse_bhavcopy(csv_text, series=effective_series, url=url)
                 if day_frame.empty:
                     # A file that arrived and matched nothing is a different event from a 404,
