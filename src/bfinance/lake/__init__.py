@@ -2,6 +2,7 @@
 
 from .client import (
     LakeClient,
+    amfi_monthly_aum,
     LakeIdentity,
     default_lake,
     factor_returns,
@@ -30,4 +31,5 @@ __all__ = [
     "macro_rates",
     "mutual_fund",
     "mutual_funds",
+    "amfi_monthly_aum",
 ]

@@ -751,6 +751,7 @@ class LakeClient:
         self._live_fx_cache: Optional[pd.DataFrame] = None
         self._live_fx_cache_start: Optional[pd.Timestamp] = None
         self._live_macro_cache: Optional[pd.DataFrame] = None
+        self._live_amfi_aum_cache: Optional[pd.DataFrame] = None
 
     @property
     def _http(self) -> httpx.Client:
@@ -822,6 +823,7 @@ class LakeClient:
             self._live_fx_cache = None
             self._live_fx_cache_start = None
             self._live_macro_cache = None
+            self._live_amfi_aum_cache = None
             if self._duck is not None:
                 try:
                     self._duck.close()
@@ -2312,6 +2314,168 @@ class LakeClient:
         out.attrs["bfinance_provenance"] = "bfinance_lake_amfi"
         return out
 
+    def _format_amfi_monthly_aum(
+        self,
+        df: pd.DataFrame,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        category: Optional[str] = None,
+        provenance: str,
+    ) -> pd.DataFrame:
+        if df.empty:
+            return pd.DataFrame()
+        out = df.copy()
+        if out.index.name is not None and out.index.name not in out.columns:
+            out = out.reset_index()
+        elif isinstance(out.index, pd.DatetimeIndex) and _first_col(
+            out, (_C_DATE, "Month", "ReportDate", "AsOfDate", "TradeDate")
+        ) is None:
+            out = out.reset_index().rename(columns={"index": "Date"})
+
+        dt_col = _first_col(out, (_C_DATE, "Month", "ReportDate", "AsOfDate", "TradeDate"))
+        if dt_col is not None:
+            out[dt_col] = _parse_mixed_dates(out[dt_col]).dt.normalize()
+            out = out.dropna(subset=[dt_col])
+            if start is not None:
+                out = out[out[dt_col] >= _to_naive_ts(start)]
+            if end is not None:
+                out = out[out[dt_col] <= _to_naive_ts(end)]
+
+        cat_col = _first_col(out, ("Category", "SchemeCategory", "SubCategory", "CategoryName", "SchemeType"))
+        if category is not None and str(category).strip():
+            needle = str(category).strip().lower()
+            if cat_col is not None:
+                out = out[out[cat_col].astype(str).str.lower().str.contains(needle, regex=False, na=False)]
+
+        if out.empty:
+            return pd.DataFrame()
+
+        sort_cols = [c for c in (dt_col, cat_col) if c is not None]
+        if sort_cols:
+            out = out.sort_values(sort_cols, kind="stable")
+        out = out.reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = provenance
+        return out
+
+    def _fetch_live_amfi_monthly_aum(self) -> pd.DataFrame:
+        with self._lock:
+            if self._live_amfi_aum_cache is not None:
+                return self._live_amfi_aum_cache.copy()
+
+        try:
+            from bfinance import flows as _flows
+        except Exception as exc:
+            logger.debug("Live AMFI monthly AUM import failed: %s", exc)
+            return pd.DataFrame()
+
+        idx_df = pd.DataFrame()
+        wb_df = pd.DataFrame()
+        latest_url: Optional[str] = None
+        try:
+            mf_client = _flows.MutualFundClient()
+            try:
+                idx_df = mf_client.monthly_index()
+            except Exception as exc:
+                logger.debug("Live AMFI monthly_index fetch failed: %s", exc)
+                idx_df = pd.DataFrame()
+
+            if not idx_df.empty and "HasWorkbook" in idx_df.columns and "ExcelUrl" in idx_df.columns:
+                with_wb = idx_df[idx_df["HasWorkbook"] & idx_df["ExcelUrl"].notna()]
+                if not with_wb.empty:
+                    latest_url = str(with_wb.iloc[-1]["ExcelUrl"])
+            if not latest_url and hasattr(mf_client, "latest_workbook_url"):
+                try:
+                    latest_url = mf_client.latest_workbook_url()
+                except Exception as exc:
+                    logger.debug("Live AMFI latest_workbook_url failed: %s", exc)
+                    latest_url = None
+
+            if latest_url:
+                parse_wb = getattr(_flows, "parse_amfi_monthly_workbook", None)
+                if callable(parse_wb):
+                    try:
+                        transport = getattr(mf_client, "transport", None)
+                        if callable(transport):
+                            res = transport(latest_url)
+                            raw_bytes = res.content if getattr(res, "ok", False) else b""
+                        else:
+                            with httpx.Client(
+                                headers={"User-Agent": _LIVE_PUBLIC_UA},
+                                follow_redirects=True,
+                                timeout=_LIVE_PUBLIC_TIMEOUT,
+                            ) as client:
+                                resp = client.get(latest_url)
+                                raw_bytes = resp.content if resp.status_code == 200 else b""
+                        if raw_bytes:
+                            parsed = parse_wb(raw_bytes, source_url=latest_url)
+                            if isinstance(parsed, pd.DataFrame) and not parsed.empty:
+                                wb_df = parsed
+                    except Exception as exc:
+                        logger.debug("Live AMFI parse_amfi_monthly_workbook failed: %s", exc)
+                if wb_df.empty and hasattr(mf_client, "monthly_report"):
+                    try:
+                        parsed = mf_client.monthly_report(latest_url)
+                        if isinstance(parsed, pd.DataFrame) and not parsed.empty:
+                            wb_df = parsed
+                    except Exception as exc:
+                        logger.debug("Live AMFI monthly_report fallback failed: %s", exc)
+        except Exception as exc:
+            logger.debug("Live AMFI MutualFundClient fallback failed: %s", exc)
+            return pd.DataFrame()
+
+        df = wb_df if not wb_df.empty else idx_df
+        if df.empty:
+            return pd.DataFrame()
+
+        out = df.copy()
+        if out.index.name is not None and out.index.name not in out.columns:
+            out = out.reset_index()
+        as_of = df.attrs.get("bfinance_as_of")
+        if as_of and _first_col(out, (_C_DATE, "Month", "ReportDate", "AsOfDate", "TradeDate")) is None:
+            out["Month"] = as_of
+
+        with self._lock:
+            self._live_amfi_aum_cache = out.copy()
+        return out
+
+    def amfi_monthly_aum(
+        self,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        category: Optional[str] = None,
+    ) -> pd.DataFrame:
+        """Monthly AMFI mutual-fund AUM / net flows from Lake with live MutualFundClient fallback."""
+        if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
+            return pd.DataFrame()
+        pol = get_config().policy
+        if pol != "live_only":
+            try:
+                df = self._read_table("mutual_funds/amfi_monthly_aum.parquet")
+            except Exception as exc:
+                logger.debug("Lake amfi_monthly_aum read failed: %s", exc)
+                df = pd.DataFrame()
+            if not df.empty:
+                return self._format_amfi_monthly_aum(
+                    df,
+                    start=start,
+                    end=end,
+                    category=category,
+                    provenance="bfinance_lake_amfi_monthly_aum",
+                )
+        if pol == "lake_only":
+            return pd.DataFrame()
+        live_df = self._fetch_live_amfi_monthly_aum()
+        if live_df.empty:
+            return pd.DataFrame()
+        return self._format_amfi_monthly_aum(
+            live_df,
+            start=start,
+            end=end,
+            category=category,
+            provenance="bfinance_live_amfi_monthly_aum",
+        )
+
     def _filter_by_identity(self, df: pd.DataFrame, ident: LakeIdentity) -> pd.DataFrame:
         if df.empty:
             return df
@@ -3321,6 +3485,7 @@ class LakeClient:
                 "actions_bse": "actions/bse_corporate_actions.parquet",
                 "board_meetings": "actions/upcoming_board_meetings.parquet",
                 "mutual_funds": "mutual_funds/amfi_nav_*.parquet",
+                "amfi_monthly_aum": "mutual_funds/amfi_monthly_aum.parquet",
                 "fii_dii": "flows/cash_fii_dii_flows.parquet",
                 "fpi_monthly_flows": "flows/fpi_monthly_flows.parquet",
                 "participant_oi": "flows/fao_participant_oi_*.parquet",
@@ -3624,3 +3789,11 @@ def macro_rates(
     end: Optional[Union[str, date]] = None,
 ) -> pd.DataFrame:
     return default_lake().macro_rates(start=start, end=end)
+
+
+def amfi_monthly_aum(
+    start: Optional[Union[str, date]] = None,
+    end: Optional[Union[str, date]] = None,
+    category: Optional[str] = None,
+) -> pd.DataFrame:
+    return default_lake().amfi_monthly_aum(start=start, end=end, category=category)

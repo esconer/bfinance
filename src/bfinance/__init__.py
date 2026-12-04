@@ -59,6 +59,7 @@ from .search import Search
 from .download import download
 from .config import configure, get_config, policy, reset_config
 from .lake import (
+    amfi_monthly_aum,
     factor_returns,
     fx_rates,
     index_history,
@@ -108,6 +109,7 @@ __all__ = [
     "macro_rates",
     "mutual_fund",
     "mutual_funds",
+    "amfi_monthly_aum",
     "Ticker",
     "Tickers",
     "Screen",
