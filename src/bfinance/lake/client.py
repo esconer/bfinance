@@ -22,6 +22,7 @@ import re
 import tempfile
 import threading
 import time
+import warnings
 import zlib
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -331,7 +332,8 @@ def _parse_mixed_dates(series: pd.Series) -> pd.Series:
     """Parse mixed ISO (YYYY-MM-DD) and Indian (DD-MM-YYYY / DD-Mon-YYYY) dates safely.
 
     Avoids Pandas 3.x ``format='mixed', dayfirst=True`` inverting ISO ``YYYY-MM-DD``
-    strings when day <= 12 (e.g. ``2024-03-04`` -> ``2024-04-03``).
+    strings when day <= 12 (e.g. ``2024-03-04`` -> ``2024-04-03``), and avoids Pandas 2.x
+    producing ``object`` dtype when tz-naive and tz-aware ISO strings appear together.
     """
     if series.empty:
         return pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
@@ -341,41 +343,43 @@ def _parse_mixed_dates(series: pd.Series) -> pd.Series:
             dt = dt.dt.tz_localize(None)
         return dt.astype("datetime64[ns]")
 
+    def _to_naive_ns(values: pd.Series, *, fmt: str, dayfirst: bool = False) -> pd.Series:
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=".*parsing datetimes with mixed time zones.*",
+                category=FutureWarning,
+            )
+            try:
+                parsed = pd.to_datetime(values, format=fmt, dayfirst=dayfirst, errors="coerce")
+            except (ValueError, TypeError):
+                parsed = pd.to_datetime(values, format=fmt, dayfirst=dayfirst, errors="coerce", utc=True)
+        if not pd.api.types.is_datetime64_any_dtype(parsed):
+            try:
+                parsed = pd.to_datetime(values, format=fmt, dayfirst=dayfirst, errors="coerce", utc=True)
+            except (ValueError, TypeError):
+                parsed = pd.to_datetime(values, errors="coerce", utc=True)
+        if getattr(parsed.dt, "tz", None) is not None:
+            parsed = parsed.dt.tz_localize(None)
+        return parsed.astype("datetime64[ns]")
+
     str_vals = series.astype(str).str.strip()
     is_iso = series.notna() & str_vals.str.match(_ISO_DATE_RE, na=False)
     result = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
 
     if is_iso.any():
         iso_slice = str_vals[is_iso]
-        try:
-            iso_parsed = pd.to_datetime(iso_slice, format="ISO8601", errors="coerce")
-        except ValueError:
-            iso_parsed = pd.to_datetime(iso_slice, format="ISO8601", errors="coerce", utc=True)
+        iso_parsed = _to_naive_ns(iso_slice, fmt="ISO8601", dayfirst=False)
         still_na = iso_parsed.isna()
         if still_na.any():
-            try:
-                iso_fb = pd.to_datetime(iso_slice[still_na], format="mixed", dayfirst=False, errors="coerce")
-            except ValueError:
-                iso_fb = pd.to_datetime(iso_slice[still_na], format="mixed", dayfirst=False, errors="coerce", utc=True)
-            if getattr(iso_fb.dt, "tz", None) is not None:
-                iso_fb = iso_fb.dt.tz_localize(None)
-            if getattr(iso_parsed.dt, "tz", None) is not None:
-                iso_parsed = iso_parsed.dt.tz_localize(None)
+            iso_fb = _to_naive_ns(iso_slice[still_na], fmt="mixed", dayfirst=False)
             iso_parsed = iso_parsed.fillna(iso_fb)
-        if getattr(iso_parsed.dt, "tz", None) is not None:
-            iso_parsed = iso_parsed.dt.tz_localize(None)
-        result.loc[is_iso] = iso_parsed.astype("datetime64[ns]")
+        result.loc[is_iso] = iso_parsed
 
     rem_mask = series.notna() & ~is_iso
     if rem_mask.any():
         rem_slice = series[rem_mask]
-        try:
-            rem_parsed = pd.to_datetime(rem_slice, format="mixed", dayfirst=True, errors="coerce")
-        except ValueError:
-            rem_parsed = pd.to_datetime(rem_slice, format="mixed", dayfirst=True, errors="coerce", utc=True)
-        if getattr(rem_parsed.dt, "tz", None) is not None:
-            rem_parsed = rem_parsed.dt.tz_localize(None)
-        result.loc[rem_mask] = rem_parsed.astype("datetime64[ns]")
+        result.loc[rem_mask] = _to_naive_ns(rem_slice, fmt="mixed", dayfirst=True)
 
     return result
 
@@ -579,77 +583,115 @@ def _apply_adjustments(
     if df.empty:
         return df.copy()
     out = df.copy()
-    try:
-        out["Date"] = pd.to_datetime(out["Date"], errors="coerce")
-    except ValueError:
-        out["Date"] = pd.to_datetime(out["Date"], errors="coerce", utc=True)
-    if getattr(out["Date"].dt, "tz", None) is not None:
-        out["Date"] = out["Date"].dt.tz_localize(None)
-    out["Date"] = out["Date"].dt.normalize()
-    out = out.dropna(subset=["Date"]).sort_values("Date").reset_index(drop=True)
+    date_s = out["Date"]
+    if not pd.api.types.is_datetime64_any_dtype(date_s):
+        try:
+            date_s = pd.to_datetime(date_s, errors="coerce")
+        except ValueError:
+            date_s = pd.to_datetime(date_s, errors="coerce", utc=True)
+        if not pd.api.types.is_datetime64_any_dtype(date_s):
+            date_s = pd.to_datetime(date_s, errors="coerce", utc=True)
+    if getattr(date_s.dt, "tz", None) is not None:
+        date_s = date_s.dt.tz_localize(None)
+    date_s = date_s.dt.normalize()
+    out["Date"] = date_s
+    if date_s.isna().any():
+        out = out.dropna(subset=["Date"])
     if out.empty:
-        return out
-    out["Dividends"] = 0.0
-    out["Stock Splits"] = 0.0
+        return out.reset_index(drop=True)
+    if not out["Date"].is_monotonic_increasing:
+        out = out.sort_values("Date")
+    if not isinstance(out.index, pd.RangeIndex) or out.index.start != 0 or out.index.step != 1:
+        out = out.reset_index(drop=True)
 
+    n = len(out)
+    div_arr = np.zeros(n, dtype=np.float64)
+    split_mult = np.ones(n, dtype=np.float64)
+    has_split = np.zeros(n, dtype=bool)
     post_window_split = 1.0
-    if actions is not None and not actions.empty:
-        act = actions.copy()
-        if "ExDate_1" in act.columns and "ExDate" not in act.columns:
-            act = act.rename(columns={"ExDate_1": "ExDate"})
-    else:
-        act = None
-    if act is not None and "ExDate" in act.columns:
-        act["ExDate"] = pd.to_datetime(act["ExDate"], errors="coerce").dt.normalize()
-        div_num = pd.to_numeric(act.get("DividendPerShareRs", 0.0), errors="coerce").to_numpy(dtype=float)
-        act["DividendPerShareRs"] = np.where(np.isfinite(div_num) & (div_num > 0.0), div_num, 0.0)
-        sm_num = pd.to_numeric(act.get("ShareMultiplier", 1.0), errors="coerce").to_numpy(dtype=float)
-        act["ShareMultiplier"] = np.where(np.isfinite(sm_num) & (sm_num > 0.0), sm_num, 1.0)
-        act = act.dropna(subset=["ExDate"])
-        act = act[(act["DividendPerShareRs"] > 0.0) | (act["ShareMultiplier"] != 1.0)]
-        if not act.empty:
-            act = act.groupby("ExDate", as_index=False).agg({"DividendPerShareRs": "sum", "ShareMultiplier": "prod"})
-            trading_dates = out["Date"].to_numpy()
-            min_dt, max_dt = trading_dates[0], trading_dates[-1]
-            in_win = act[(act["ExDate"] >= min_dt) & (act["ExDate"] <= max_dt)]
-            if not in_win.empty:
-                indices = np.searchsorted(trading_dates, in_win["ExDate"].to_numpy(dtype=trading_dates.dtype), side="left")
-                for idx_val, (_, row) in zip(indices, in_win.iterrows()):
-                    idx = int(idx_val)
-                    if 0 <= idx < len(out):
-                        if row["DividendPerShareRs"] > 0:
-                            out.loc[idx, "Dividends"] += float(row["DividendPerShareRs"])
-                        sm_val = float(row["ShareMultiplier"])
-                        if np.isfinite(sm_val) and sm_val > 0.0 and sm_val != 1.0:
-                            cur = out.loc[idx, "Stock Splits"]
-                            cur_f = float(cur) if pd.notna(cur) and np.isfinite(cur) else 0.0
-                            out.loc[idx, "Stock Splits"] = sm_val if cur_f <= 0.0 else cur_f * sm_val
-            future_splits = act[(act["ExDate"] > max_dt) & (act["ShareMultiplier"] != 1.0)]
-            if not future_splits.empty:
-                prod_val = float(future_splits["ShareMultiplier"].prod())
-                if np.isfinite(prod_val) and prod_val > 0.0:
-                    post_window_split = 1.0 / prod_val
+    trading_dates = out["Date"].to_numpy(dtype="datetime64[ns]")
 
-    split_mult = out["Stock Splits"].replace(0.0, 1.0).to_numpy(dtype=float)
+    if actions is not None and not actions.empty:
+        ex_col = "ExDate" if "ExDate" in actions.columns else ("ExDate_1" if "ExDate_1" in actions.columns else None)
+        if ex_col is not None:
+            ex_s = actions[ex_col]
+            if not pd.api.types.is_datetime64_any_dtype(ex_s):
+                ex_s = pd.to_datetime(ex_s, errors="coerce")
+            if getattr(ex_s.dt, "tz", None) is not None:
+                ex_s = ex_s.dt.tz_localize(None)
+            ex_dates = ex_s.dt.normalize().to_numpy(dtype="datetime64[ns]")
+            div_col = actions.get("DividendPerShareRs")
+            if div_col is not None:
+                div_num = pd.to_numeric(div_col, errors="coerce").to_numpy(dtype=np.float64)
+                div_vals = np.where(np.isfinite(div_num) & (div_num > 0.0), div_num, 0.0)
+            else:
+                div_vals = np.zeros(len(actions), dtype=np.float64)
+            sm_col = actions.get("ShareMultiplier")
+            if sm_col is not None:
+                sm_num = pd.to_numeric(sm_col, errors="coerce").to_numpy(dtype=np.float64)
+                sm_vals = np.where(np.isfinite(sm_num) & (sm_num > 0.0), sm_num, 1.0)
+            else:
+                sm_vals = np.ones(len(actions), dtype=np.float64)
+
+            valid_act = (~np.isnat(ex_dates)) & ((div_vals > 0.0) | (sm_vals != 1.0))
+            if valid_act.any():
+                ex_dates = ex_dates[valid_act]
+                div_vals = div_vals[valid_act]
+                sm_vals = sm_vals[valid_act]
+                min_dt, max_dt = trading_dates[0], trading_dates[-1]
+
+                in_win_mask = (ex_dates >= min_dt) & (ex_dates <= max_dt)
+                if in_win_mask.any():
+                    win_ex = ex_dates[in_win_mask]
+                    win_div = div_vals[in_win_mask]
+                    win_sm = sm_vals[in_win_mask]
+                    indices = np.searchsorted(trading_dates, win_ex, side="left")
+                    in_bounds = (indices >= 0) & (indices < n)
+                    if in_bounds.any():
+                        b_idx = indices[in_bounds]
+                        b_div = win_div[in_bounds]
+                        b_sm = win_sm[in_bounds]
+                        div_pos = b_div > 0.0
+                        if div_pos.any():
+                            np.add.at(div_arr, b_idx[div_pos], b_div[div_pos])
+                        sm_pos = b_sm != 1.0
+                        if sm_pos.any():
+                            sm_idx = b_idx[sm_pos]
+                            np.multiply.at(split_mult, sm_idx, b_sm[sm_pos])
+                            has_split[sm_idx] = True
+
+                fut_mask = (ex_dates > max_dt) & (sm_vals != 1.0)
+                if fut_mask.any():
+                    prod_val = float(np.prod(sm_vals[fut_mask]))
+                    if np.isfinite(prod_val) and prod_val > 0.0:
+                        post_window_split = 1.0 / prod_val
+
+    out["Dividends"] = div_arr
+    out["Stock Splits"] = np.where(has_split & (split_mult != 1.0), split_mult, 0.0)
+
     rev_cum = np.cumprod(split_mult[::-1])[::-1]
-    raw_cum_split = np.ones(len(out), dtype=float)
-    if len(out) > 1:
+    raw_cum_split = np.ones(n, dtype=np.float64)
+    if n > 1:
         raw_cum_split[:-1] = 1.0 / rev_cum[1:]
     raw_cum_split *= post_window_split
 
-    is_pre_adj = np.zeros(len(out), dtype=bool)
+    is_pre_adj = np.zeros(n, dtype=bool)
     if _C_PREVCLOSE in out.columns and _C_TURNOVERVALUE in out.columns:
         is_pre_adj = (out["PrevClose"].isna() & out["TurnoverValue"].isna()).to_numpy()
     cum_split = np.where(is_pre_adj, 1.0, raw_cum_split)
 
-    close_arr = pd.to_numeric(out["Close"], errors="coerce").to_numpy(dtype=float)
-    div_arr = out["Dividends"].to_numpy(dtype=float)
-    div_step = np.ones(len(out), dtype=float)
-    if len(out) > 1:
+    close_s = out["Close"]
+    close_arr = (
+        close_s.to_numpy(dtype=np.float64, copy=False)
+        if pd.api.types.is_numeric_dtype(close_s)
+        else pd.to_numeric(close_s, errors="coerce").to_numpy(dtype=np.float64)
+    )
+    div_step = np.ones(n, dtype=np.float64)
+    if n > 1:
         prev_close = close_arr[:-1]
         ex_divs = div_arr[1:]
         eff_divs = np.where(is_pre_adj[:-1], ex_divs * raw_cum_split[:-1], ex_divs)
-        step = np.ones(len(out) - 1, dtype=float)
+        step = np.ones(n - 1, dtype=np.float64)
         valid = (eff_divs > 0.0) & (prev_close > 0.0) & (eff_divs < prev_close)
         step[valid] = 1.0 - (eff_divs[valid] / prev_close[valid])
         # Mirror the producer adjuster: a demerger / special pre-open PrevClose
@@ -657,14 +699,20 @@ def _apply_adjustments(
         # even though it carries no dividend or split row. `split_adjusted`
         # remains pure splits/bonuses because only div_step is touched here.
         if _C_PREVCLOSE in out.columns:
-            prev_c_col = pd.to_numeric(out[_C_PREVCLOSE], errors="coerce").to_numpy(dtype=float)[1:]
-            days_diff = out["Date"].diff().dt.days.to_numpy()[1:]
+            pc_s = out[_C_PREVCLOSE]
+            prev_c_full = (
+                pc_s.to_numpy(dtype=np.float64, copy=False)
+                if pd.api.types.is_numeric_dtype(pc_s)
+                else pd.to_numeric(pc_s, errors="coerce").to_numpy(dtype=np.float64)
+            )
+            prev_c_col = prev_c_full[1:]
+            days_diff = np.diff(trading_dates.astype("datetime64[D]")).astype(np.int64)
             series_col = _first_col(out, ("Series",))
             if series_col is not None:
                 s_arr = out[series_col].astype(str).str.strip().to_numpy()
                 same_series = s_arr[1:] == s_arr[:-1]
             else:
-                same_series = np.ones(len(out) - 1, dtype=bool)
+                same_series = np.ones(n - 1, dtype=bool)
             with np.errstate(divide="ignore", invalid="ignore"):
                 ratio = np.where(prev_close > 0.0, prev_c_col / prev_close, 1.0)
             unexplained_gap = (
@@ -692,12 +740,24 @@ def _apply_adjustments(
 
     for col in ("Open", "High", "Low", "Close", "Last", "PrevClose"):
         if col in out.columns:
-            out[col] = np.round(pd.to_numeric(out[col], errors="coerce") * price_factor, 4)
+            s = out[col]
+            arr = (
+                s.to_numpy(dtype=np.float64, copy=False)
+                if pd.api.types.is_numeric_dtype(s)
+                else pd.to_numeric(s, errors="coerce").to_numpy(dtype=np.float64)
+            )
+            out[col] = np.round(arr * price_factor, 4)
     safe_split = np.where(np.isfinite(cum_split) & (cum_split > 0.0), cum_split, np.nan)
     for vcol in ("Volume", "DeliverableQty"):
         if vcol in out.columns:
-            out[vcol] = (pd.to_numeric(out[vcol], errors="coerce") / safe_split).round()
-    out["Dividends"] = np.round(out["Dividends"] * cum_split, 4)
+            s = out[vcol]
+            arr = (
+                s.to_numpy(dtype=np.float64, copy=False)
+                if pd.api.types.is_numeric_dtype(s)
+                else pd.to_numeric(s, errors="coerce").to_numpy(dtype=np.float64)
+            )
+            out[vcol] = np.round(arr / safe_split)
+    out["Dividends"] = np.round(div_arr * cum_split, 4)
     return out
 
 
@@ -738,8 +798,13 @@ class LakeClient:
         self._by_symbol: Dict[str, LakeIdentity] = {}
         self._by_bse: Dict[str, LakeIdentity] = {}
         self._by_isin: Dict[str, LakeIdentity] = {}
+        self._has_local_cache: Optional[Tuple[Optional[Path], bool]] = None
         self._nse_actions: Optional[pd.DataFrame] = None
         self._bse_actions: Optional[pd.DataFrame] = None
+        self._nse_actions_by_sym: Optional[Dict[str, pd.DataFrame]] = None
+        self._bse_actions_by_code: Optional[Dict[str, pd.DataFrame]] = None
+        self._nse_actions_index_id: Optional[int] = None
+        self._bse_actions_index_id: Optional[int] = None
         self._raw_cache: OrderedDict[Tuple[str, str, int, int], pd.DataFrame] = OrderedDict()
 
         # Remote pack state (HTTP pool created lazily so local-only reads allocate no sockets)
@@ -772,7 +837,17 @@ class LakeClient:
 
     @property
     def has_local(self) -> bool:
-        return bool(self.lake_dir and self.lake_dir.exists() and any(self.lake_dir.rglob("*.parquet")))
+        lake_dir = self.lake_dir
+        cached = self._has_local_cache
+        if cached is not None and cached[0] == lake_dir:
+            return cached[1]
+        with self._lock:
+            cached = self._has_local_cache
+            if cached is not None and cached[0] == lake_dir:
+                return cached[1]
+            present = bool(lake_dir and lake_dir.exists() and any(lake_dir.rglob("*.parquet")))
+            self._has_local_cache = (lake_dir, present)
+            return present
 
     @property
     def has_actions_archive(self) -> bool:
@@ -819,8 +894,13 @@ class LakeClient:
             self._by_bse.clear()
             self._by_isin.clear()
             self._crosswalk_loaded = False
+            self._has_local_cache = None
             self._nse_actions = None
             self._bse_actions = None
+            self._nse_actions_by_sym = None
+            self._bse_actions_by_code = None
+            self._nse_actions_index_id = None
+            self._bse_actions_index_id = None
             self._remote_index.clear()
             self._remote_aliases_by_canon.clear()
             self._remote_dossiers.clear()
@@ -1295,6 +1375,65 @@ class LakeClient:
         out["ShareMultiplier"] = np.where(np.isfinite(sm_num) & (sm_num > 0.0), sm_num, 1.0)
         return out
 
+    def _get_local_actions_index(self, exchange: str) -> Dict[str, pd.DataFrame]:
+        """Build and cache a normalized uppercase symbol/scrip_code -> actions slice index."""
+        with self._lock:
+            exch = exchange.upper()
+            act_df = self._load_local_actions(exch)
+            src_id = id(act_df)
+            if exch == "NSE":
+                if self._nse_actions_by_sym is not None and self._nse_actions_index_id == src_id:
+                    return self._nse_actions_by_sym
+                if act_df.empty or "symbol" not in act_df.columns:
+                    self._nse_actions_by_sym = {}
+                else:
+                    norm = self._normalize_actions_frame(act_df)
+                    if norm.empty or "symbol" not in norm.columns:
+                        self._nse_actions_by_sym = {}
+                    else:
+                        keys = norm["symbol"].astype(str).str.strip().str.upper()
+                        self._nse_actions_by_sym = {
+                            str(k): grp.reset_index(drop=True)
+                            for k, grp in norm.groupby(keys, sort=False)
+                        }
+                self._nse_actions_index_id = src_id
+                return self._nse_actions_by_sym
+
+            if self._bse_actions_by_code is not None and self._bse_actions_index_id == src_id:
+                return self._bse_actions_by_code
+            if act_df.empty or "scrip_code" not in act_df.columns:
+                self._bse_actions_by_code = {}
+            else:
+                norm = self._normalize_actions_frame(act_df)
+                if norm.empty or "scrip_code" not in norm.columns:
+                    self._bse_actions_by_code = {}
+                else:
+                    keys = norm["scrip_code"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
+                    self._bse_actions_by_code = {
+                        str(k): grp.reset_index(drop=True)
+                        for k, grp in norm.groupby(keys, sort=False)
+                    }
+            self._bse_actions_index_id = src_id
+            return self._bse_actions_by_code
+
+    @staticmethod
+    def _lookup_actions_slices(index: Dict[str, pd.DataFrame], keys: Sequence[str]) -> pd.DataFrame:
+        seen: set = set()
+        matches: List[pd.DataFrame] = []
+        for raw_key in keys:
+            k = str(raw_key).strip().upper()
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            hit = index.get(k)
+            if hit is not None and not hit.empty:
+                matches.append(hit)
+        if not matches:
+            return pd.DataFrame()
+        if len(matches) == 1:
+            return matches[0].copy()
+        return pd.concat(matches, ignore_index=True)
+
     def corporate_actions(
         self,
         query: Union[str, int],
@@ -1308,28 +1447,24 @@ class LakeClient:
         sub = pd.DataFrame()
         nse_companion = pd.DataFrame()
         if self.has_local:
-            act_df = self._load_local_actions(exch)
-            if not act_df.empty:
-                if exch == "NSE" and "symbol" in act_df.columns:
-                    sub = act_df[act_df["symbol"].astype(str).str.strip().str.upper().isin(set(ident.aliases))].copy()
-                elif "scrip_code" in act_df.columns and ident.bse_code:
-                    sub = act_df[act_df["scrip_code"].astype(str).str.replace(r"\.0$", "", regex=True).str.strip() == ident.bse_code].copy()
-            if exch == "BSE":
-                nse_act_df = self._load_local_actions("NSE")
-                if not nse_act_df.empty and "symbol" in nse_act_df.columns:
-                    nse_companion = nse_act_df[
-                        nse_act_df["symbol"].astype(str).str.strip().str.upper().isin(set(ident.aliases))
-                    ].copy()
+            if exch == "NSE":
+                sub = self._lookup_actions_slices(self._get_local_actions_index("NSE"), ident.aliases)
+            else:
+                if ident.bse_code:
+                    bse_hit = self._get_local_actions_index("BSE").get(str(ident.bse_code).strip())
+                    if bse_hit is not None and not bse_hit.empty:
+                        sub = bse_hit.copy()
+                nse_companion = self._lookup_actions_slices(self._get_local_actions_index("NSE"), ident.aliases)
+            if exch == "BSE" and not nse_companion.empty:
+                sub = _merge_missing_splits(sub, nse_companion, tolerance_days=5)
         else:
             dos = self.dossier(ident.symbol)
             key = "actions_bse" if exch == "BSE" and "actions_bse" in dos else "actions"
-            sub = dos.get(key, pd.DataFrame()).copy()
+            sub = self._normalize_actions_frame(dos.get(key, pd.DataFrame()).copy())
             if exch == "BSE" and key == "actions_bse":
                 nse_companion = dos.get("actions", pd.DataFrame()).copy()
-
-        sub = self._normalize_actions_frame(sub)
-        if exch == "BSE" and not nse_companion.empty:
-            sub = _merge_missing_splits(sub, self._normalize_actions_frame(nse_companion), tolerance_days=5)
+                if not nse_companion.empty:
+                    sub = _merge_missing_splits(sub, self._normalize_actions_frame(nse_companion), tolerance_days=5)
         seed_df = _seed_actions_for_identity(ident)
         if not seed_df.empty:
             sub = _merge_missing_splits(sub, seed_df, tolerance_days=5)
@@ -1398,8 +1533,10 @@ class LakeClient:
         if start is not None and end is not None and s_dt > e_dt:
             return pd.DataFrame()
 
-        if self.has_local:
-            raw = self._local_raw_equity(ident, exch, s_dt.year, max(e_dt.year, pd.Timestamp.now().year))
+        is_local = self.has_local
+        if is_local:
+            end_yr = e_dt.year if (end is not None and mode != "total_return") else max(e_dt.year, pd.Timestamp.now().year)
+            raw = self._local_raw_equity(ident, exch, s_dt.year, end_yr)
             if raw.empty:
                 return pd.DataFrame()
             actions = self.corporate_actions(ident.symbol, exchange=exch)
@@ -1415,7 +1552,7 @@ class LakeClient:
         out = df.set_index("Date")
         idx = pd.DatetimeIndex(out.index, name="Date")
         out.index = idx.as_unit("ns") if hasattr(idx, "as_unit") else idx
-        out.attrs["bfinance_provenance"] = "bfinance_lake_local" if self.has_local else "bfinance_lake_remote"
+        out.attrs["bfinance_provenance"] = "bfinance_lake_local" if is_local else "bfinance_lake_remote"
         out.attrs["bfinance_synthetic_ohlc"] = False
         out.attrs["bfinance_symbol"] = ident.symbol
         out.attrs["bfinance_isin"] = ident.isin
@@ -1890,7 +2027,7 @@ class LakeClient:
             # exchange and cached by _load_local_actions; adjustment is in memory.
             e_dt = _to_naive_ts(end) if end is not None else pd.Timestamp.now().normalize()
             s_dt = _to_naive_ts(start) if start is not None else pd.Timestamp("1994-01-01")
-            max_yr = max(e_dt.year, pd.Timestamp.now().year)
+            max_yr = e_dt.year if (end is not None and mode != "total_return") else max(e_dt.year, pd.Timestamp.now().year)
             idents = [self.resolve(q) for q in symbols]
             alias_to_canon: Dict[str, str] = {}
             aliases_by_canon: Dict[str, set] = {}
@@ -2669,6 +2806,19 @@ class LakeClient:
         rates = payload.get("rates")
         if not isinstance(rates, dict) or not rates:
             return pd.DataFrame()
+        def _cross(rate_map: Dict[str, Any], inr_rate: float, ccy: str) -> float:
+            raw = rate_map.get(ccy)
+            if raw is None:
+                return np.nan
+            try:
+                v = float(raw)
+            except (TypeError, ValueError):
+                return np.nan
+            if not np.isfinite(v) or v <= 0.0:
+                return np.nan
+            res = inr_rate / v
+            return res if np.isfinite(res) else np.nan
+
         rows: List[Dict[str, Any]] = []
         for dt_str, vals in rates.items():
             if not isinstance(vals, dict):
@@ -2680,26 +2830,13 @@ class LakeClient:
             if not np.isfinite(inr) or inr <= 0.0:
                 continue
 
-            def _cross(ccy: str) -> float:
-                raw = vals.get(ccy)
-                if raw is None:
-                    return np.nan
-                try:
-                    v = float(raw)
-                except (TypeError, ValueError):
-                    return np.nan
-                if not np.isfinite(v) or v <= 0.0:
-                    return np.nan
-                res = inr / v
-                return res if np.isfinite(res) else np.nan
-
             rows.append(
                 {
                     "Date": dt_str,
-                    "USDINR": _cross("USD"),
+                    "USDINR": _cross(vals, inr, "USD"),
                     "EURINR": inr,
-                    "GBPINR": _cross("GBP"),
-                    "JPYINR": _cross("JPY"),
+                    "GBPINR": _cross(vals, inr, "GBP"),
+                    "JPYINR": _cross(vals, inr, "JPY"),
                     "Source": "Frankfurter/ECB",
                 }
             )
