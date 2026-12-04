@@ -60,3 +60,16 @@ exports/
 
 # Local scratch: duplicate src/tests tree plus an accidental .venv. Never commit.
 .scratch/
+
+# Agent Customizations & Local Rules
+.agents/
+.claude/
+.clinerules/
+.gemini/
+.github/copilot-instructions.md
+.rules
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.mcp.json
+opencode.json
