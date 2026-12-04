@@ -64,7 +64,6 @@ def test_ratio_and_growth_labels_are_never_scaled_by_1e7():
         "Revenue growth",
         "YoY Revenue growth",
         "CFO/EBITDA",
-        "CFO/EBITDAShare of operating profit converting into cash: 91%",
         "Diluted EPS",
     ):
         assert label in yf.index

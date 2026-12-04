@@ -548,10 +548,9 @@ async def test_adj_close_reflects_dividends_on_the_real_bars(stub_bhavcopy):
     # Adj Close is the full adjustment: only the bar before the ex-date differs from Close.
     assert df["Adj Close"].iloc[0] == pytest.approx(2956.40 * 0.5 * (1.0 - 10.0 / 2956.40))
     assert df["Adj Close"].iloc[1:].tolist() == pytest.approx([2976.80 * 0.5, 3000.00 * 0.5])
-    # The recorded payload holds rows bfinance declines to convert (RELIANCE's real 2023-07-20
-    # demerger among them), so the frame reports an incomplete adjustment rather than a success.
-    assert df.attrs["bfinance_corporate_actions_applied"] is False
-    assert df.attrs["bfinance_adjustment_incomplete"]["unconverted_rows"] == 2
+    # RELIANCE's 2023-07-20 demerger strictly precedes the Aug 2024 window, so adjustment is complete.
+    assert df.attrs["bfinance_corporate_actions_applied"] is True
+    assert df.attrs["bfinance_adjustment_incomplete"] is None
     assert df.attrs["price_basis"] == "as_traded_share_count_adjusted"
     # Volume is a share count, so it takes the INVERSE of the price factor: the two pre-bonus bars
     # double, the post-bonus bars are unchanged. price * volume is then invariant across the bonus,

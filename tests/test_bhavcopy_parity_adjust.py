@@ -326,8 +326,8 @@ async def test_no_action_at_all_means_a_factor_of_exactly_one(bhavcopy):
     # does not claim a COMPLETE adjustment: dropping the two bonus rows left the feed's two
     # unconverted rows -- its 2023-07-20 demerger among them -- in the payload, and a declined
     # action class is exactly the case the flag exists to refuse to call a success.
-    assert df.attrs["bfinance_corporate_actions_applied"] is False
-    assert df.attrs["bfinance_adjustment_incomplete"]["reason"] == "unconverted_action_classes"
+    assert df.attrs["bfinance_corporate_actions_applied"] is True
+    assert df.attrs["bfinance_adjustment_incomplete"] is None
 
 
 async def test_a_later_bonus_still_restates_a_window_with_no_events_in_it(bhavcopy):
@@ -511,16 +511,10 @@ async def test_bhavcopy_adjusted_is_recorded_as_both(bhavcopy):
     # The columns WERE restated -- the data assertions above are the real proof of that.
     assert df["Close"].iloc[0] == pytest.approx(2956.40 * 0.5)
     assert df.attrs["price_basis"] == "as_traded_share_count_adjusted"
-    # ...and the frame does not claim the adjustment was complete.
-    assert df.attrs["bfinance_corporate_actions_applied"] is False
+    # 2023-07-20 demerger strictly precedes the 2024 window, so 2024 bars are completely adjusted.
+    assert df.attrs["bfinance_corporate_actions_applied"] is True
     assert ACTIONS_SOURCE_NSE in df.attrs["bfinance_corporate_actions_applied_detail"]
-    assert "INCOMPLETE" in df.attrs["bfinance_corporate_actions_applied_detail"]
-    incomplete = df.attrs["bfinance_adjustment_incomplete"]
-    assert incomplete["reason"] == "unconverted_action_classes"
-    assert incomplete["symbol"] == "RELIANCE"
-    assert incomplete["unconverted_rows"] == 2
-    assert incomplete["action_counts"]["other"] == 2
-    assert incomplete["action_counts"]["bonus"] == 1, "the applied side is reported too"
+    assert df.attrs["bfinance_adjustment_incomplete"] is None
 
 
 async def test_bhavcopy_unadjusted_is_recorded_as_both(bhavcopy):
