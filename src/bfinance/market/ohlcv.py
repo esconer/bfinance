@@ -340,7 +340,11 @@ def _split_adjustment_factor(index: pd.DatetimeIndex, splits) -> pd.Series:
     return pd.Series(multipliers[: len(index)], index=index)
 
 
-def _incomplete_adjustment(symbol: str, extra: Optional[dict]) -> Optional[dict]:
+def _incomplete_adjustment(
+    symbol: str,
+    extra: Optional[dict],
+    df: Optional[pd.DataFrame] = None,
+) -> Optional[dict]:
     """Describe the action classes the feed recorded that this engine declined to convert.
 
     Returns ``None`` when nothing was declined, else a dict carrying a machine-readable ``reason``,
@@ -395,8 +399,36 @@ def _incomplete_adjustment(symbol: str, extra: Optional[dict]) -> Optional[dict]
         if declined <= 0:
             return None
         structural = declined
+    raw_dates = extra.get("bfinance_structural_action_dates")
+    in_window_dates: Optional[List[str]] = None
+    if raw_dates and df is not None and not df.empty:
+        first_bar = pd.Timestamp(df.index[0])
+        if first_bar.tzinfo is not None:
+            first_bar_date = first_bar.tz_convert(IST).normalize().tz_localize(None)
+        else:
+            first_bar_date = first_bar.normalize()
+        parsed_dates: List[str] = []
+        has_unparseable = False
+        for raw_dt in raw_dates:
+            try:
+                ex_ts = pd.Timestamp(raw_dt)
+                if pd.isna(ex_ts):
+                    has_unparseable = True
+                    continue
+                if ex_ts.tzinfo is not None:
+                    ex_date = ex_ts.tz_convert(IST).normalize().tz_localize(None)
+                else:
+                    ex_date = ex_ts.normalize()
+                if ex_date > first_bar_date:
+                    parsed_dates.append(ex_date.strftime("%Y-%m-%d"))
+            except Exception:
+                has_unparseable = True
+        if not parsed_dates and not has_unparseable:
+            return None
+        in_window_dates = sorted(set(parsed_dates))
+
     counts = dict(extra.get("bfinance_actions_event_counts") or {})
-    return {
+    result = {
         "reason": "unconverted_action_classes",
         "symbol": (symbol or "").upper() or None,
         "unconverted_rows": declined,
@@ -417,6 +449,11 @@ def _incomplete_adjustment(symbol: str, extra: Optional[dict]) -> Optional[dict]
             f"over-reports rather than under-reports."
         ),
     }
+    if in_window_dates is not None:
+        result["structural_action_dates"] = in_window_dates
+    elif raw_dates:
+        result["structural_action_dates"] = [str(d) for d in raw_dates]
+    return result
 
 
 def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
@@ -2099,7 +2136,7 @@ class OHLCVEngine:
         # for no adjustment" with "we could not finish one" -- two different reasons for the same
         # False, already distinguished by bfinance_corporate_actions_applied_detail.
         incomplete = (
-            _incomplete_adjustment(clean_symbol, actions_extra) if factor_applied else None
+            _incomplete_adjustment(clean_symbol, actions_extra, df=df) if factor_applied else None
         )
         scaled = factor_applied
         applied = factor_applied

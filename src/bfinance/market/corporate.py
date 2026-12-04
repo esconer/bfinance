@@ -526,6 +526,7 @@ class CorporateActionsEngine:
                             )
                             unconverted = 0
                             structural = 0
+                            structural_dates: List[str] = []
                             for dt_val, dv, sp, raw_txt in zip(act[_LAKE_CA_EXDATE], div_vals, split_vals, text_vals):
                                 dv_f, sp_f = float(dv), float(sp)
                                 if dv_f > 0.0:
@@ -537,6 +538,8 @@ class CorporateActionsEngine:
                                     unconverted += 1
                                     if structural_action_kinds(raw_txt):
                                         structural += 1
+                                        if pd.notna(dt_val):
+                                            structural_dates.append(pd.Timestamp(dt_val).strftime("%Y-%m-%d"))
                             dividends = cls._tz_dated(div_records, "Dividends")
                             splits = cls._tz_dated(split_records, "Stock Splits")
                             if start is not None or end is not None:
@@ -549,6 +552,7 @@ class CorporateActionsEngine:
                                 extra={
                                     "bfinance_actions_unconverted_rows": unconverted,
                                     "bfinance_structural_action_rows": structural,
+                                    "bfinance_structural_action_dates": sorted(set(structural_dates)),
                                     "bfinance_actions_dividend_basis": "unadjusted_rupees_at_ex_date",
                                 },
                             )
@@ -561,6 +565,7 @@ class CorporateActionsEngine:
                                 extra={
                                     "bfinance_actions_unconverted_rows": 0,
                                     "bfinance_structural_action_rows": 0,
+                                    "bfinance_structural_action_dates": [],
                                 },
                             )
                         if policy == "lake_only":
@@ -622,6 +627,9 @@ class CorporateActionsEngine:
                         ),
                         "bfinance_structural_action_rows": int(
                             actions.attrs.get("bfinance_structural_action_rows", 0) or 0
+                        ),
+                        "bfinance_structural_action_dates": list(
+                            actions.attrs.get("bfinance_structural_action_dates") or []
                         ),
                         "bfinance_actions_dividend_basis": actions.attrs.get(
                             "bfinance_dividend_basis"

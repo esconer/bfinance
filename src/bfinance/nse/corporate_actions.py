@@ -905,11 +905,16 @@ def parse_corporate_actions(
     # Named, dated, and still unconverted. A demerger is a real event that carries no factor this
     # feed can justify, so it has to be countable without being counted as a factor -- see
     # structural_actions() for why no entitlement ratio is invented for it.
-    frame.attrs["bfinance_structural_action_rows"] = (
-        sum(1 for subject in frame["Subject"] if structural_action_kinds(subject))
-        if not frame.empty
-        else 0
-    )
+    structural_rows = 0
+    structural_dates: List[str] = []
+    if not frame.empty:
+        for dt_idx, subject in zip(frame.index, frame["Subject"]):
+            if structural_action_kinds(subject):
+                structural_rows += 1
+                if pd.notna(dt_idx):
+                    structural_dates.append(pd.Timestamp(dt_idx).strftime("%Y-%m-%d"))
+    frame.attrs["bfinance_structural_action_rows"] = structural_rows
+    frame.attrs["bfinance_structural_action_dates"] = sorted(set(structural_dates))
     frame.attrs["bfinance_undated_action_subjects"] = (
         [str(s) for s in frame.loc[frame.index.isna(), "Subject"]] if undated else []
     )
@@ -984,6 +989,9 @@ def actions_frame(
     frame.attrs["bfinance_structural_action_rows"] = int(
         events.attrs.get("bfinance_structural_action_rows", 0)
     ) if (events is not None and events.attrs) else 0
+    frame.attrs["bfinance_structural_action_dates"] = list(
+        events.attrs.get("bfinance_structural_action_dates", [])
+    ) if (events is not None and events.attrs) else []
     frame.attrs["bfinance_dividend_basis"] = "unadjusted_rupees_at_ex_date"
     return frame
 

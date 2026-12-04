@@ -19,7 +19,8 @@ no order on the caller's headers. ``to_yfinance()`` is the yfinance shape and im
 yfinance period order. The two are deliberately not the same thing.
 """
 
-from typing import Dict, Iterable, List, Optional, Set
+import re
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 from pydantic import BaseModel, Field
 import pandas as pd
 
@@ -110,6 +111,51 @@ _NON_MONETARY_PREFIXES = (
     "cfo/op",
     "financing margin %",
 )
+
+#: Known tooltip-polluted Screener.in row labels from pre-existing cached profiles.
+#: Each tuple maps a polluted pattern (with or without space before the tooltip prose)
+#: back to its canonical clean row label.
+_TOOLTIP_LABEL_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"^CFO/EBITDA(?:\s*\+)?(?:\s+[A-Za-z]|:\s*|[A-Z][a-z]).+$"),
+        "CFO/EBITDA",
+    ),
+    (
+        re.compile(r"^CFO/OP(?:\s*\+)?(?:\s+[A-Za-z]|:\s*|[A-Z][a-z]).+$"),
+        "CFO/OP",
+    ),
+    (
+        re.compile(
+            r"^Cash from Operating Activity(?:\s*\+)?(?:\s+(?:Net cash|Cash generated|Share of).+|:.+)$",
+            re.IGNORECASE,
+        ),
+        "Cash from Operating Activity",
+    ),
+    (
+        re.compile(
+            r"^Free Cash Flow(?:\s*\+)?(?:\s+(?:Operating cash flow|Cash from).+|:.+)$",
+            re.IGNORECASE,
+        ),
+        "Free Cash Flow",
+    ),
+)
+
+
+def _sanitize_row_label(label: object) -> object:
+    """Strip known Screener.in tooltip prose from cached row labels.
+
+    Pre-existing cached profiles written before DOM tooltip stripping can carry
+    labels such as ``'CFO/EBITDA Share of operating profit converting into cash: ...'``
+    or ``'CFO/EBITDAShare of operating profit...'``. Normalizing them here ensures
+    ``to_yfinance()`` never leaks tooltip prose into statement indices.
+    """
+    if not isinstance(label, str):
+        return label
+    cleaned = " ".join(label.split()).strip()
+    for pattern, canonical in _TOOLTIP_LABEL_PATTERNS:
+        if pattern.match(cleaned):
+            return canonical
+    return label
 
 
 def _rows_to_scale(source_labels: Iterable[str]) -> Set[str]:
@@ -278,6 +324,7 @@ class FinancialStatement(BaseModel):
         if not self.headers or not self.rows:
             return pd.DataFrame()
         df = self.to_dataframe(orient="columns")
+        df.index = pd.Index([_sanitize_row_label(lbl) for lbl in df.index], name=df.index.name)
         # Decided on the screener.in labels, before the rename below hides the unit they
         # carry ("Tax %" -> "Tax Rate"), and keyed by the output label the caller reads.
         scalable = (
