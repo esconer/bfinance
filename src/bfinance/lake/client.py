@@ -2413,10 +2413,13 @@ class LakeClient:
                 logger.debug("Live AMFI monthly_index fetch failed: %s", exc)
                 idx_df = pd.DataFrame()
 
-            if not idx_df.empty and "HasWorkbook" in idx_df.columns and "ExcelUrl" in idx_df.columns:
-                with_wb = idx_df[idx_df["HasWorkbook"] & idx_df["ExcelUrl"].notna()]
-                if not with_wb.empty:
-                    latest_url = str(with_wb.iloc[-1]["ExcelUrl"])
+            if not idx_df.empty:
+                has_wb_col = _first_col(idx_df, ("HasWorkbook",))
+                excel_url_col = _first_col(idx_df, ("ExcelUrl",))
+                if has_wb_col is not None and excel_url_col is not None:
+                    with_wb = idx_df[idx_df[has_wb_col] & idx_df[excel_url_col].notna()]
+                    if not with_wb.empty:
+                        latest_url = str(with_wb.iloc[-1][excel_url_col])
             if not latest_url and hasattr(mf_client, "latest_workbook_url"):
                 try:
                     latest_url = mf_client.latest_workbook_url()

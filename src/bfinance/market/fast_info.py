@@ -79,7 +79,9 @@ class FastInfo:
     @property
     def quote_type(self) -> str:
         name = (self._profile.name or "").upper()
-        sym = (self._profile.symbol or "").upper()
+        sym = (self._profile.symbol or "").strip().upper()
+        if sym.startswith("^"):
+            return "INDEX"
         if "REIT" in name or "REIT" in sym or "REAL ESTATE INVESTMENT TRUST" in name:
             return "REIT"
         if "INVIT" in name or "INVIT" in sym or "INFRASTRUCTURE INVESTMENT TRUST" in name:
@@ -137,13 +139,37 @@ class FastInfo:
     def day_low(self) -> Optional[float]:
         return None  # intraday unavailable from EOD history
 
+    def _history_extrema(self, primary_col: str, mode: str) -> Optional[float]:
+        try:
+            import pandas as pd
+
+            if not isinstance(self._history, pd.DataFrame) or len(self._history) == 0:
+                return None
+            col = (
+                primary_col
+                if primary_col in self._history.columns
+                else ("Close" if "Close" in self._history.columns else None)
+            )
+            if col is None:
+                return None
+            vals = pd.to_numeric(self._history[col], errors="coerce").dropna()
+            if vals.empty:
+                return None
+            return float(vals.max() if mode == "max" else vals.min())
+        except Exception:
+            return None
+
     @property
     def year_high(self) -> Optional[float]:
-        return self._r.high_52w
+        if self._r.high_52w is not None:
+            return self._r.high_52w
+        return self._history_extrema("High", "max")
 
     @property
     def year_low(self) -> Optional[float]:
-        return self._r.low_52w
+        if self._r.low_52w is not None:
+            return self._r.low_52w
+        return self._history_extrema("Low", "min")
 
     @property
     def market_cap(self) -> Optional[float]:

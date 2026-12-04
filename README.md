@@ -285,9 +285,10 @@ print(bf.lake_health())
 # Multi-ticker adjusted price panel
 prices = bf.panel(["RELIANCE", "TCS", "INFY"], start="2024-01-01")
 
-# NSE index history (OHLC, TRI, P/E) and AMFI mutual fund NAVs
+# NSE index history (OHLC, TRI, P/E), AMFI mutual fund NAVs & monthly AUM
 nifty = bf.index_history("NIFTY 50", start="2024-01-01")
 mf_nav = bf.mutual_fund("119551", start="2024-01-01")
+aum = bf.amfi_monthly_aum(start="2024-01-01")
 
 # Daily INR FX cross-rates (USDINR, EURINR, GBPINR, JPYINR) & Indian macro rates
 fx = bf.fx_rates(start="2026-01-01")

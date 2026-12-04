@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
@@ -386,7 +386,10 @@ def test_panel_bse_batch_and_return_types(tmp_path: Path) -> None:
 def test_live_datalake_latest_core_parity() -> None:
     """Live smoke check against GitHub Releases datalake-latest (skips if network unavailable)."""
     with LakeClient(lake_dir=None) as client:
-        idx = client._load_remote_index("nse")
+        try:
+            idx = client._load_remote_index("nse")
+        except httpx.HTTPError:
+            idx = {}
         if not idx:
             pytest.skip("Remote datalake-latest unreachable in this environment")
 
