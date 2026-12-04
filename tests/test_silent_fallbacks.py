@@ -871,10 +871,11 @@ def test_a_failed_read_does_not_pin_a_connection(cache_path):
     traceback are kept; the connection no longer rides along on them.
     """
     cache = SQLiteCache(db_path=cache_path, default_ttl_hours=1.0)
-    cache.set("corrupt", {"ok": 1})
+    for i in range(50):
+        cache.set(f"corrupt_{i}", {"ok": i})
     conn = sqlite3.connect(cache_path)
     try:
-        conn.execute("UPDATE bfinance_cache SET payload = '{bad' WHERE cache_key = 'corrupt'")
+        conn.execute("UPDATE bfinance_cache SET payload = '{bad' WHERE cache_key LIKE 'corrupt_%'")
         conn.commit()
     finally:
         conn.close()
@@ -891,8 +892,8 @@ def test_a_failed_read_does_not_pin_a_connection(cache_path):
     try:
         gc.collect()
         baseline = _open_connections()
-        for _ in range(50):
-            assert cache.get("corrupt") is None
+        for i in range(50):
+            assert cache.get(f"corrupt_{i}") is None
         held = _open_connections()
     finally:
         log.removeHandler(handler)

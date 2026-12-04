@@ -217,6 +217,19 @@ async def _download_batch_async(
         auto_adjust=auto_adjust, back_adjust=back_adjust, actions=actions
     )
 
+    if not isinstance(group_by, str) or group_by.lower() not in ("column", "ticker"):
+        raise ValueError(f"group_by must be 'column' or 'ticker', got {group_by!r}")
+
+    def _yf_naive(frame: pd.DataFrame) -> pd.DataFrame:
+        # yfinance download()/Tickers.history return tz-naive indexes in this
+        # env even though Ticker.history is tz-aware; match yfinance exactly.
+        # Normalizing every per-symbol frame BEFORE pd.concat prevents TypeError
+        # when one symbol returns a tz-aware index and another returns a tz-naive one.
+        if isinstance(frame.index, pd.DatetimeIndex) and frame.index.tz is not None:
+            frame = frame.copy()
+            frame.index = frame.index.tz_localize(None)
+        return frame
+
     data_frames = {}
     first_upstream_error: Optional[BaseException] = None
     empty_symbols: list = []
@@ -241,7 +254,7 @@ async def _download_batch_async(
             # it instead made the frame disagree with the request: a caller looping over
             # df.columns.get_level_values(1) saw fewer tickers than it asked for, and indexing the
             # missing one raised KeyError where yfinance returns NaNs.
-            data_frames[sym.upper()] = _all_nan_frame(empty_columns)
+            data_frames[sym.upper()] = _yf_naive(_all_nan_frame(empty_columns))
             continue
         if isinstance(res, tuple):
             sym, df = res
@@ -250,9 +263,9 @@ async def _download_batch_async(
                 # Same union as above. An empty answer is an answer: the symbol was asked about and
                 # it had no bars, which is a fact about the window, not a reason to remove its name
                 # from the result.
-                data_frames[sym.upper()] = _all_nan_frame(empty_columns)
+                data_frames[sym.upper()] = _yf_naive(_all_nan_frame(empty_columns))
                 continue
-            data_frames[sym.upper()] = df
+            data_frames[sym.upper()] = _yf_naive(df)
             answered_symbols += 1
 
     if first_upstream_error is not None and raise_errors:
@@ -274,14 +287,6 @@ async def _download_batch_async(
                 len(tickers),
                 ", ".join(sorted(absent)[:10]),
             )
-
-    def _yf_naive(frame: pd.DataFrame) -> pd.DataFrame:
-        # yfinance download()/Tickers.history return tz-naive indexes in this
-        # env even though Ticker.history is tz-aware; match yfinance exactly.
-        if isinstance(frame.index, pd.DatetimeIndex) and frame.index.tz is not None:
-            frame = frame.copy()
-            frame.index = frame.index.tz_localize(None)
-        return frame
 
     if len(tickers) == 1 and not multi_level_index and tickers[0].upper() in data_frames:
         flat = data_frames[tickers[0].upper()].copy()
@@ -478,10 +483,13 @@ def download(
             "this package already returns."
         )
 
+    if not isinstance(group_by, str) or group_by.lower() not in ("column", "ticker"):
+        raise ValueError(f"group_by must be 'column' or 'ticker', got {group_by!r}")
+
     if isinstance(tickers, str):
         ticker_list = [t.strip() for t in tickers.replace(",", " ").split() if t.strip()]
     else:
-        ticker_list = [str(t).strip() for t in tickers if str(t).strip()]
+        ticker_list = [str(t).strip() for t in tickers if t is not None and str(t).strip()]
 
     if not ticker_list:
         return pd.DataFrame()

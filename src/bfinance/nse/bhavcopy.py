@@ -265,6 +265,22 @@ EXCHANGES: Tuple[str, ...] = ("CM", "FO")
 #: 15 archives, so this union never creates a duplicate ``(Date, Symbol)``.
 EQUITY_SERIES: Tuple[str, ...] = ("EQ", "BE")
 
+
+class _DefaultSeries(tuple):
+    """Sentinel default equal to :data:`EQUITY_SERIES` so CM keeps ``('EQ', 'BE')`` while
+    ``exchange='FO'`` resolves to ``None`` (no series filter) unless a caller passes ``series``
+    explicitly."""
+
+
+_DEFAULT_SERIES: SeriesSpec = _DefaultSeries(EQUITY_SERIES)
+
+
+def _resolve_default_series(series: Any, clean_exchange: str) -> SeriesSpec:
+    """Resolve the default ``series`` sentinel by exchange segment."""
+    if series is _DEFAULT_SERIES:
+        return None if clean_exchange == "FO" else EQUITY_SERIES
+    return series
+
 #: The series codes measured in whole, untrimmed CM archives — a **dated observation, not a
 #: contract**. Two consecutive sessions, each fetched whole and recorded under
 #: ``tests/fixtures/bhavcopy/``:
@@ -1232,7 +1248,7 @@ class BhavcopyClient:
         self,
         day: Union[str, _date, datetime, pd.Timestamp],
         *,
-        series: SeriesSpec = EQUITY_SERIES,
+        series: SeriesSpec = _DEFAULT_SERIES,
         exchange: Literal["CM", "FO"] = "CM",
         raise_errors: bool = False,
     ) -> pd.DataFrame:
@@ -1271,8 +1287,9 @@ class BhavcopyClient:
             ParsingError: the body was not a single-CSV ZIP, or the columns are unrecognised.
         """
         clean_day = to_date(day)
-        clean_series = series_request_attr(series)
         clean_exchange = validate_exchange(exchange)
+        effective_series = _resolve_default_series(series, clean_exchange)
+        clean_series = series_request_attr(effective_series)
         url = archive_url(clean_day, clean_exchange)
 
         # Request-level provenance only. Anything the parser discovers (the resolved schema, the
@@ -1336,7 +1353,7 @@ class BhavcopyClient:
         self,
         day: Union[str, _date, datetime, pd.Timestamp],
         *,
-        series: SeriesSpec = EQUITY_SERIES,
+        series: SeriesSpec = _DEFAULT_SERIES,
         exchange: Literal["CM", "FO"] = "CM",
         raise_errors: bool = False,
     ) -> pd.DataFrame:
@@ -1352,7 +1369,7 @@ class BhavcopyClient:
         start: Union[str, _date, datetime, pd.Timestamp],
         end: Union[str, _date, datetime, pd.Timestamp],
         *,
-        series: SeriesSpec = EQUITY_SERIES,
+        series: SeriesSpec = _DEFAULT_SERIES,
         exchange: Literal["CM", "FO"] = "CM",
         on_missing: Literal["skip", "raise"] = "skip",
         progress: bool = False,
@@ -1378,8 +1395,9 @@ class BhavcopyClient:
             raise ValueError(
                 f"on_missing={on_missing!r} is not supported. Must be 'skip' or 'raise'."
             )
-        clean_series = series_request_attr(series)
         clean_exchange = validate_exchange(exchange)
+        effective_series = _resolve_default_series(series, clean_exchange)
+        clean_series = series_request_attr(effective_series)
         candidates = iter_trading_days(start, end)
 
         frames: List[pd.DataFrame] = []
@@ -1409,7 +1427,7 @@ class BhavcopyClient:
                         )
                     continue
                 csv_text = unzip_bhavcopy(payload, url=url)
-                day_frame = parse_bhavcopy(csv_text, series=series, url=url)
+                day_frame = parse_bhavcopy(csv_text, series=effective_series, url=url)
                 if day_frame.empty:
                     # A file that arrived and matched nothing is a different event from a 404,
                     # and the two must stay distinguishable across a multi-day walk.
@@ -1474,7 +1492,7 @@ class BhavcopyClient:
         start: Union[str, _date, datetime, pd.Timestamp],
         end: Union[str, _date, datetime, pd.Timestamp],
         *,
-        series: SeriesSpec = EQUITY_SERIES,
+        series: SeriesSpec = _DEFAULT_SERIES,
         exchange: Literal["CM", "FO"] = "CM",
         on_missing: Literal["skip", "raise"] = "skip",
         progress: bool = False,
@@ -1508,7 +1526,7 @@ def _default_client() -> BhavcopyClient:
 def bhavcopy(
     date: Union[str, _date, datetime, pd.Timestamp],
     *,
-    series: SeriesSpec = EQUITY_SERIES,
+    series: SeriesSpec = _DEFAULT_SERIES,
     exchange: Literal["CM", "FO"] = "CM",
     raise_errors: bool = False,
 ) -> pd.DataFrame:
@@ -1539,7 +1557,7 @@ def bhavcopy_range(
     start: Union[str, _date, datetime, pd.Timestamp],
     end: Union[str, _date, datetime, pd.Timestamp],
     *,
-    series: SeriesSpec = EQUITY_SERIES,
+    series: SeriesSpec = _DEFAULT_SERIES,
     exchange: Literal["CM", "FO"] = "CM",
     on_missing: Literal["skip", "raise"] = "skip",
     progress: bool = False,

@@ -4,16 +4,30 @@ Persistent SQLite caching layer with TTL support for bfinance.
 
 import json
 import logging
+import math
+import os
 import sqlite3
 import threading
 import time
-from typing import Any, NamedTuple, Optional
+from typing import Any, Dict, NamedTuple, Optional
 from pathlib import Path
 from contextlib import closing
 
 logger = logging.getLogger("bfinance")
 
-_CACHE_LOCK = threading.Lock()
+_LOCK_REGISTRY_GUARD = threading.Lock()
+_PATH_LOCKS: Dict[str, threading.Lock] = {}
+
+
+def _lock_for_path(db_path: str) -> threading.Lock:
+    """Return a per-DB-path lock so independent SQLite databases never serialize each other."""
+    key = db_path if db_path == ":memory:" else str(Path(db_path).expanduser().resolve())
+    with _LOCK_REGISTRY_GUARD:
+        lock = _PATH_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _PATH_LOCKS[key] = lock
+        return lock
 
 
 class CacheLookup(NamedTuple):
@@ -108,19 +122,20 @@ class SQLiteCache:
 
     def __init__(self, db_path: Optional[str] = None, default_ttl_hours: float = 24.0):
         if db_path is None:
-            # Store in user home directory under ~/.bfinance/cache.db
-            home_dir = Path.home() / ".bfinance"
+            env_home = os.environ.get("BFINANCE_HOME")
+            home_dir = Path(env_home).expanduser() if env_home else (Path.home() / ".bfinance")
             home_dir.mkdir(parents=True, exist_ok=True)
             self.db_path = str(home_dir / "cache.db")
         else:
             self.db_path = db_path
 
         self.default_ttl_hours = default_ttl_hours
+        self._lock = _lock_for_path(self.db_path)
         self._init_db()
 
     def _init_db(self):
         """Create cache table and indexes if not exists."""
-        with _CACHE_LOCK, closing(_connect(self.db_path)) as conn:
+        with self._lock, closing(_connect(self.db_path)) as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """
@@ -160,7 +175,7 @@ class SQLiteCache:
         """
         now = time.time()
         try:
-            with _CACHE_LOCK, closing(_connect(self.db_path)) as conn:
+            with self._lock, closing(_connect(self.db_path)) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT payload, expires_at FROM bfinance_cache WHERE cache_key = ?",
@@ -170,7 +185,26 @@ class SQLiteCache:
                 if row:
                     payload_str, expires_at = row
                     if expires_at > now:
-                        value = json.loads(payload_str)
+                        try:
+                            value = json.loads(payload_str)
+                        except (json.JSONDecodeError, TypeError, ValueError):
+                            logger.exception(
+                                "Cache get failed (corrupt payload) for key %s; deleting row",
+                                cache_key,
+                            )
+                            try:
+                                cursor.execute(
+                                    "DELETE FROM bfinance_cache WHERE cache_key = ?",
+                                    (cache_key,),
+                                )
+                                conn.commit()
+                            except Exception:
+                                logger.warning(
+                                    "Failed to delete corrupt cache row for key %s",
+                                    cache_key,
+                                    exc_info=True,
+                                )
+                            return CacheLookup("corrupt")
                         return (
                             CacheLookup("hit", value) if value is not None
                             else CacheLookup("null", None)
@@ -201,6 +235,15 @@ class SQLiteCache:
         """
         if ttl_hours is None:
             ttl_hours = self.default_ttl_hours
+        if isinstance(ttl_hours, bool):
+            raise ValueError(f"ttl_hours must be a finite non-zero number, got {ttl_hours!r}")
+        try:
+            ttl_val = float(ttl_hours)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"ttl_hours must be a finite non-zero number, got {ttl_hours!r}") from exc
+        if not math.isfinite(ttl_val) or ttl_val == 0.0:
+            raise ValueError(f"ttl_hours must be finite and non-zero, got {ttl_hours!r}")
+        ttl_hours = ttl_val
 
         now = time.time()
         expires_at = now + (ttl_hours * 3600.0)
@@ -231,7 +274,7 @@ class SQLiteCache:
             return
 
         try:
-            with _CACHE_LOCK, closing(_connect(self.db_path)) as conn:
+            with self._lock, closing(_connect(self.db_path)) as conn:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
@@ -249,10 +292,37 @@ class SQLiteCache:
         except Exception:
             logger.exception("Cache set failed for key %s", cache_key)
 
+    def delete(self, cache_key: str) -> bool:
+        """Delete a single cache entry by key. Returns True if a row was removed."""
+        try:
+            with self._lock, closing(_connect(self.db_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM bfinance_cache WHERE cache_key = ?", (cache_key,))
+                deleted = cursor.rowcount > 0
+                conn.commit()
+                return deleted
+        except Exception:
+            logger.exception("Cache delete failed for key %s", cache_key)
+            return False
+
+    def purge_expired(self) -> int:
+        """Delete all expired rows from the cache. Returns the number of rows removed."""
+        now = time.time()
+        try:
+            with self._lock, closing(_connect(self.db_path)) as conn:
+                cursor = conn.cursor()
+                cursor.execute("DELETE FROM bfinance_cache WHERE expires_at <= ?", (now,))
+                removed = int(cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0)
+                conn.commit()
+                return removed
+        except Exception:
+            logger.exception("Cache purge_expired failed")
+            return 0
+
     def clear(self, category: Optional[str] = None):
         """Clear all or category-specific cache entries."""
         try:
-            with _CACHE_LOCK, closing(_connect(self.db_path)) as conn:
+            with self._lock, closing(_connect(self.db_path)) as conn:
                 cursor = conn.cursor()
                 if category:
                     cursor.execute("DELETE FROM bfinance_cache WHERE category = ?", (category,))

@@ -4,6 +4,7 @@ Real-time quotes and market summary dictionary builder matching yfinance ticker.
 
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+import math
 import re
 
 import pandas as pd
@@ -139,10 +140,30 @@ def _close_list(history: Any) -> List[float]:
         for col in ("Close", "Adj Close", "Price"):
             if col in history.columns:
                 s = history[col]
-                return [float(v) for v in s.tolist() if v is not None and pd.notna(v)]
+                out_df: List[float] = []
+                for v in s.tolist():
+                    if v is None or pd.isna(v):
+                        continue
+                    try:
+                        f = float(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if math.isfinite(f):
+                        out_df.append(f)
+                return out_df
         return []
     if isinstance(history, pd.Series):
-        return [float(v) for v in history.tolist() if v is not None and pd.notna(v)]
+        out_s: List[float] = []
+        for v in history.tolist():
+            if v is None or pd.isna(v):
+                continue
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(f):
+                out_s.append(f)
+        return out_s
     try:
         out: List[float] = []
         for v in history:  # type: ignore[union-attr]
@@ -152,7 +173,7 @@ def _close_list(history: Any) -> List[float]:
                 f = float(v)
             except (TypeError, ValueError):
                 continue
-            if pd.notna(f):
+            if math.isfinite(f):
                 out.append(f)
         return out
     except TypeError:
@@ -213,7 +234,7 @@ def average_volume(history: Any, window: int) -> Optional[int]:
                 f = float(v)
             except (TypeError, ValueError):
                 continue
-            if pd.notna(f):
+            if math.isfinite(f):
                 vals.append(int(f))
     except Exception:
         return None

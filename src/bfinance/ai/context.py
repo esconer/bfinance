@@ -8,8 +8,10 @@ token-optimized, highly structured Markdown, JSON, and text representations for 
 # ``bfinance.ai.tools``). Dropped as dead imports -- they were already failing
 # ``ruff check --select E9,F`` before this change.
 from typing import Any, Dict, List, Optional, Set
+import datetime
 import math
 import numbers
+import numpy as np
 import pandas as pd
 
 from bfinance.models.company import CompanyProfile
@@ -99,6 +101,35 @@ def _safe_markdown(df: Any, **kwargs: Any) -> str:
         except Exception:
             text = str(df)
         return f"```\n{text}\n```"
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """Recursively convert NaN/Inf/NaT/NA/Timestamp/date/numpy scalars to strict JSON-safe types."""
+    if obj is None or obj is pd.NaT or obj is pd.NA:
+        return None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, np.floating):
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, pd.Timestamp):
+        return obj.date().isoformat()
+    if isinstance(obj, (datetime.datetime, datetime.date)):
+        return obj.isoformat()
+    try:
+        if pd.isna(obj):
+            return None
+    except (TypeError, ValueError):
+        pass
+    return obj
 
 
 class AIContextBuilder:
@@ -363,6 +394,12 @@ class AIContextBuilder:
         ):
             data[key] = statement.rows
             data[f"{key}_periods"] = statement.headers
-        data["concalls"] = [c.model_dump() for c in profile.concalls[:10]]
-        data["peers"] = [p.model_dump() for p in profile.peers[:8]]
-        return data
+        data["concalls"] = [
+            c.model_dump() if hasattr(c, "model_dump") else dict(c)
+            for c in profile.concalls[:10]
+        ]
+        data["peers"] = [
+            p.model_dump() if hasattr(p, "model_dump") else dict(p)
+            for p in profile.peers[:8]
+        ]
+        return _sanitize_json(data)

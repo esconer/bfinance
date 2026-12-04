@@ -42,7 +42,12 @@ def _default_from_env() -> RuntimeConfig:
         env_policy = "lake_first"
     token = os.environ.get("BFINANCE_LAKE_TOKEN") or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     lake_dir = Path(env_dir).expanduser().resolve() if env_dir else None
-    lake_url = None if env_url == "" else (env_url or DEFAULT_LAKE_URL)
+    if env_url == "":
+        lake_url = None
+    elif env_url is not None:
+        lake_url = env_url.rstrip("/") or None
+    else:
+        lake_url = DEFAULT_LAKE_URL
     return RuntimeConfig(
         lake_dir=lake_dir,
         lake_url=lake_url,
@@ -102,7 +107,12 @@ def configure(
         lake_dir=resolved_dir,
         lake_url=lake_url.rstrip("/") if lake_url else None,
         policy=policy,
-        token=token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
+        token=(
+            token
+            or os.environ.get("BFINANCE_LAKE_TOKEN")
+            or os.environ.get("GITHUB_TOKEN")
+            or os.environ.get("GH_TOKEN")
+        ),
         max_live_bhavcopy_days=max(1, int(max_live_bhavcopy_days)),
     )
     with _LOCK:

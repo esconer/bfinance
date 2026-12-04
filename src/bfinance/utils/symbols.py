@@ -3,7 +3,7 @@ Symbol normalization and exchange resolution utilities for Indian equities.
 """
 
 import re
-from typing import Tuple, Optional
+from typing import Tuple
 
 
 def normalize_symbol(symbol: str) -> str:

@@ -2,7 +2,6 @@
 Number formatting and parsing utilities with Indian numbering localization (₹, Cr, Lakh).
 """
 
-import re
 from typing import Optional, Union
 
 

@@ -2,7 +2,7 @@
 Company profile, fundamental ratios, qualitative insights, and concall data models.
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
 from pydantic import BaseModel, Field
 import pandas as pd
 from .statements import FinancialStatement
@@ -113,10 +113,16 @@ class CompanyProfile(BaseModel):
         """Return peers table as a pandas DataFrame."""
         if not self.peers:
             return pd.DataFrame()
-        return pd.DataFrame([p.model_dump() for p in self.peers])
+        return pd.DataFrame([
+            p.model_dump() if hasattr(p, "model_dump") else dict(p)
+            for p in self.peers
+        ])
 
     def concalls_dataframe(self) -> pd.DataFrame:
         """Return concall records as a pandas DataFrame."""
         if not self.concalls:
             return pd.DataFrame()
-        return pd.DataFrame([c.model_dump() for c in self.concalls])
+        return pd.DataFrame([
+            c.model_dump() if hasattr(c, "model_dump") else dict(c)
+            for c in self.concalls
+        ])

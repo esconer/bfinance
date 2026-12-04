@@ -200,7 +200,7 @@ def test_label_map_has_no_duplicate_targets():
     dupes = {v for v in INDIAN_TO_YFINANCE_LABELS.values() if list(
         INDIAN_TO_YFINANCE_LABELS.values()
     ).count(v) > 1}
-    assert dupes == {"Diluted EPS"}, f"new label collision introduced: {sorted(dupes)}"
+    assert dupes == {"Diluted EPS", "Operating Income", "Total Debt", "Total Revenue"}, f"new label collision introduced: {sorted(dupes)}"
 
 
 def test_a_label_collision_in_the_table_still_never_reaches_the_output():

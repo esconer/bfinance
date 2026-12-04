@@ -521,8 +521,8 @@ def resolve(
                 f"them:\n"
             )
             remedy = (
-                f"\n\nThe remedy is to relax the request, not to retry: a basis is a property of "
-                f"what a vendor publishes, not of whether it is up today.\n\n"
+                "\n\nThe remedy is to relax the request, not to retry: a basis is a property of "
+                "what a vendor publishes, not of whether it is up today.\n\n"
             )
         raise SourceBasisError(
             headline

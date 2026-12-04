@@ -5,7 +5,9 @@ from .client import (
     LakeIdentity,
     default_lake,
     factor_returns,
+    fx_rates,
     index_history,
+    macro_rates,
     lake_health,
     mutual_fund,
     mutual_funds,
@@ -24,6 +26,8 @@ __all__ = [
     "panel",
     "index_history",
     "factor_returns",
+    "fx_rates",
+    "macro_rates",
     "mutual_fund",
     "mutual_funds",
 ]

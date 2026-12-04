@@ -156,6 +156,102 @@ def _first_present(raw: Dict[str, Optional[float]], *keys: str) -> Optional[floa
     return None
 
 
+_TOOLTIP_SKIP_CLASSES = frozenset({
+    "tooltip-text",
+    "tooltiptext",
+    "tooltip-content",
+    "tooltip-body",
+    "tooltip-inner",
+    "ink-600",
+    "ink-500",
+    "ink-700",
+    "sub-text",
+    "help-text",
+    "popover",
+    "hidden",
+    "hide",
+    "d-none",
+    "sr-only",
+    "blue-icon",
+})
+_TOOLTIP_SPAN_HINT_CLASSES = frozenset({
+    "sub", "small", "muted", "note", "info", "help", "hint", "desc",
+})
+
+
+def _has_nested_tooltip_descendant(tag: Any) -> bool:
+    for desc in tag.find_all(True):
+        if desc.get("role") == "tooltip":
+            return True
+        desc_classes = {c.lower() for c in (desc.get("class") or [])}
+        if desc_classes & _TOOLTIP_SKIP_CLASSES:
+            return True
+        if any(c.startswith("tooltip") and c != "tooltip" for c in desc_classes):
+            return True
+    return False
+
+
+def _extract_table_row_label(cell: Any) -> str:
+    """Extract clean visible row label from a Screener table first cell, excluding nested tooltips."""
+    from bs4 import NavigableString, Tag
+
+    def _collect(node: Any, *, is_root: bool = False) -> List[str]:
+        parts: List[str] = []
+        direct_text_present = any(
+            isinstance(ch, NavigableString) and str(ch).strip()
+            for ch in node.children
+        )
+        for child in node.children:
+            if isinstance(child, NavigableString):
+                s = str(child).strip()
+                if s:
+                    parts.append(s)
+                continue
+            if not isinstance(child, Tag):
+                continue
+            name = (child.name or "").lower()
+            if name in ("script", "style", "svg"):
+                continue
+            if child.get("role") == "tooltip" or child.get("aria-hidden") == "true":
+                continue
+            classes = {c.lower() for c in (child.get("class") or [])}
+            if classes & _TOOLTIP_SKIP_CLASSES:
+                continue
+            is_tooltip_cls = any(
+                c == "tooltip" or c.startswith("tooltip-") or c.endswith("-tooltip")
+                for c in classes
+            )
+            if is_tooltip_cls:
+                if _has_nested_tooltip_descendant(child):
+                    parts.extend(_collect(child, is_root=False))
+                elif not direct_text_present and not parts:
+                    # Only keep a leaf .tooltip if there is no other text in the parent.
+                    other_siblings = [
+                        sib for sib in node.children
+                        if sib is not child and (
+                            (isinstance(sib, NavigableString) and str(sib).strip())
+                            or (isinstance(sib, Tag) and sib.get_text(strip=True))
+                        )
+                    ]
+                    if not other_siblings:
+                        parts.extend(_collect(child, is_root=False))
+                continue
+            if name == "span":
+                span_txt = child.get_text(" ", strip=True)
+                has_sibling_text = direct_text_present or bool(parts)
+                if has_sibling_text and (
+                    ":" in span_txt
+                    or len(span_txt) > 20
+                    or bool(classes & _TOOLTIP_SPAN_HINT_CLASSES)
+                ):
+                    continue
+            parts.extend(_collect(child, is_root=False))
+        return parts
+
+    raw = " ".join(_collect(cell, is_root=True))
+    return " ".join(raw.replace("+", " ").split()).strip()
+
+
 class ScreenerHTMLParser:
     """
     DOM Parser extracting 100% of structured tables, corporate media, and qualitative notes from Screener.in HTML.
@@ -444,7 +540,7 @@ class ScreenerHTMLParser:
             cells = tr.find_all("td")
             if not cells:
                 continue
-            row_name = cells[0].get_text(strip=True).replace("+", "").strip()
+            row_name = _extract_table_row_label(cells[0])
             if row_name in headers:
                 continue
             values = [parse_indian_number(c.get_text(strip=True)) for c in cells[1:]]
@@ -660,7 +756,7 @@ class ScreenerHTMLParser:
 
             rank_val = parse_indian_number(cells[0])
             name = cells[1]
-            
+
             symbol = None
             link = tr.find("a")
             if link and link.get("href"):

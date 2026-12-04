@@ -55,7 +55,7 @@ class Tickers:
         if isinstance(tickers, str):
             self.symbols = [t.strip() for t in tickers.replace(",", " ").split() if t.strip()]
         else:
-            self.symbols = [str(t).strip() for t in tickers if str(t).strip()]
+            self.symbols = [str(t).strip() for t in tickers if t is not None and str(t).strip()]
 
         import inspect
         from bfinance.cache.sqlite_cache import SQLiteCache
@@ -84,11 +84,24 @@ class Tickers:
             else None
         )
 
+        # Detect normalized-key collisions across distinct exchanges (e.g. RELIANCE.NS & RELIANCE.BO).
+        # When multiple distinct symbols share a normalized base symbol, preserve their
+        # exchange-qualified upper-case keys; single-exchange symbols keep backward-compatible
+        # normalized keys.
+        norm_to_raws: Dict[str, set[str]] = {}
+        for sym in self.symbols:
+            norm = normalize_symbol(sym)
+            norm_to_raws.setdefault(norm.upper(), set()).add(sym.upper())
+        colliding_norms = {k for k, raws in norm_to_raws.items() if len(raws) > 1}
+
         # Keyword-passed because only ``ticker`` is positional on
         # :class:`~bfinance.ticker.Ticker`: ``session`` is the second positional and every
         # parameter after it is keyword-only.
-        self.tickers: Dict[str, Ticker] = {
-            normalize_symbol(sym): Ticker(
+        self.tickers: Dict[str, Ticker] = {}
+        for sym in self.symbols:
+            norm = normalize_symbol(sym)
+            key = sym.upper() if norm.upper() in colliding_norms else norm
+            self.tickers[key] = Ticker(
                 sym,
                 cache_ttl_hours=cache_ttl_hours,
                 timeout=timeout,
@@ -102,8 +115,6 @@ class Tickers:
                     else {}
                 ),
             )
-            for sym in self.symbols
-        }
 
     def history(
         self,
@@ -192,11 +203,21 @@ class Tickers:
         return {sym: ticker.news for sym, ticker in self.tickers.items()}
 
     def __getitem__(self, symbol: str) -> Ticker:
-        clean = normalize_symbol(symbol)
+        raw = str(symbol).strip()
+        raw_upper = raw.upper()
+        if raw in self.tickers:
+            return self.tickers[raw]
+        if raw_upper in self.tickers:
+            return self.tickers[raw_upper]
+        for k, v in self.tickers.items():
+            if k.upper() == raw_upper:
+                return v
+        clean = normalize_symbol(raw)
         if clean in self.tickers:
             return self.tickers[clean]
+        clean_upper = clean.upper()
         for k, v in self.tickers.items():
-            if k.upper() == clean.upper():
+            if k.upper() == clean_upper:
                 return v
         raise KeyError(f"Ticker '{symbol}' not found in Tickers collection.")
 

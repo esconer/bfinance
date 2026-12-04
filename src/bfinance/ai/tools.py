@@ -2,22 +2,42 @@
 Agent Function Calling & Tool Specifications for OpenAI, Gemini, Anthropic, LangChain, and LiteLLM.
 """
 
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Dict, List
+import datetime
 import json
 import math
+import numpy as np
+import pandas as pd
 from bfinance.ticker import Ticker
 from bfinance.screens import screens
-from bfinance.ai.context import AIContextBuilder
 
 
 def _sanitize_non_finite(obj: Any) -> Any:
-    """Replace NaN/Inf floats with None for valid JSON."""
-    if isinstance(obj, float):
-        return obj if math.isfinite(obj) else None
+    """Replace NaN/Inf/NaT/NA/numpy/date values with strict JSON-safe Python primitives."""
+    if obj is None or obj is pd.NaT or obj is pd.NA:
+        return None
     if isinstance(obj, dict):
         return {k: _sanitize_non_finite(v) for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [_sanitize_non_finite(v) for v in obj]
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, np.floating):
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, pd.Timestamp):
+        return obj.date().isoformat()
+    if isinstance(obj, (datetime.datetime, datetime.date)):
+        return obj.isoformat()
+    try:
+        if pd.isna(obj):
+            return None
+    except (TypeError, ValueError):
+        pass
     return obj
 
 

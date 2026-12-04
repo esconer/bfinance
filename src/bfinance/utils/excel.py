@@ -3,7 +3,6 @@ Financial Statement & Valuation Excel Exporter.
 Generates multi-sheet professional financial model workbooks matching Screener.in's Export to Excel.
 """
 
-from typing import Optional
 from pathlib import Path
 import pandas as pd
 

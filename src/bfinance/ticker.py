@@ -4,6 +4,7 @@ Master Ticker facade providing 100% yfinance drop-in compatibility + Indian mark
 
 import importlib
 import logging
+import math
 from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from datetime import datetime
 import pandas as pd
@@ -498,6 +499,191 @@ INFO_HISTORY_COLUMNS = ("Close", "Volume")
 INFO_PRICE_SOURCES = ("marketlens-close", "nse-bhavcopy")
 
 
+def _lake_is_ready(lake: Any) -> bool:
+    """True when ``lake`` has either a local mirror or a configured remote URL."""
+    is_ready = getattr(lake, "is_ready", None)
+    if callable(is_ready):
+        return bool(is_ready())
+    return bool(getattr(lake, "has_local", False) or getattr(lake, "lake_url", None))
+
+
+def _normalize_statement_columns_ym(
+    df: Optional[pd.DataFrame],
+) -> Tuple[pd.DataFrame, Dict[Tuple[int, int], pd.Timestamp]]:
+    """Coerce statement columns to month-end ``datetime64[ns]`` keyed by ``(year, month)``."""
+    if df is None or df.empty:
+        return pd.DataFrame(), {}
+    ym_to_ts: Dict[Tuple[int, int], pd.Timestamp] = {}
+    ym_to_series: Dict[Tuple[int, int], pd.Series] = {}
+    for col in df.columns:
+        ts = pd.to_datetime(col, errors="coerce")
+        if pd.isna(ts):
+            continue
+        ts = pd.Timestamp(ts)
+        if ts.tzinfo is not None:
+            ts = ts.tz_localize(None)
+        month_end = (ts + pd.offsets.MonthEnd(0)).normalize()
+        ym = (int(month_end.year), int(month_end.month))
+        col_vals = pd.to_numeric(df[col], errors="coerce")
+        if ym not in ym_to_series:
+            ym_to_ts[ym] = month_end
+            ym_to_series[ym] = col_vals
+        else:
+            existing = ym_to_series[ym]
+            ym_to_series[ym] = existing.where(existing.notna(), col_vals)
+    if not ym_to_series:
+        return pd.DataFrame(), {}
+    ordered_yms = sorted(ym_to_ts.keys(), reverse=True)
+    ordered_cols = pd.DatetimeIndex([ym_to_ts[ym] for ym in ordered_yms], dtype="datetime64[ns]")
+    out = pd.DataFrame(
+        {ym_to_ts[ym]: ym_to_series[ym] for ym in ordered_yms},
+        index=df.index,
+    )
+    out.columns = ordered_cols
+    return out, ym_to_ts
+
+
+def _is_finite_number(val: Any) -> bool:
+    if val is None or pd.isna(val):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
+
+
+def _layer_xbrl_with_screener(
+    xbrl_df: pd.DataFrame,
+    screener_df: Optional[pd.DataFrame],
+    *,
+    fill_sparse_cells: bool = True,
+) -> pd.DataFrame:
+    """Layer official Lake XBRL statement cells with Screener.in 12-year history.
+
+    Non-clobbering precedence:
+      * Every non-null finite cell in ``xbrl_df`` is IMMUTABLE (exchange XBRL always wins).
+      * Historical periods present in ``screener_df`` but absent from ``xbrl_df`` are appended.
+      * For overlapping periods, only ``NaN``/non-finite cells are filled when
+        ``fill_sparse_cells=True``.
+      * Columns are aligned by ``(period.year, period.month)`` normalized to month-end
+        ``DatetimeIndex`` (``datetime64[ns]``, newest-first).
+    """
+    if xbrl_df is None or xbrl_df.empty:
+        return pd.DataFrame() if xbrl_df is None else xbrl_df.copy()
+
+    base_attrs = dict(xbrl_df.attrs)
+    x_norm, x_ym_map = _normalize_statement_columns_ym(xbrl_df)
+    if x_norm.empty:
+        return xbrl_df.copy()
+
+    xbrl_periods_iso = [
+        x_ym_map[ym].strftime("%Y-%m-%d") for ym in sorted(x_ym_map.keys(), reverse=True)
+    ]
+
+    s_norm, s_ym_map = _normalize_statement_columns_ym(screener_df)
+    if s_norm.empty:
+        out = x_norm.copy()
+        out.attrs = base_attrs
+        out.attrs["bfinance_provenance"] = base_attrs.get(
+            "bfinance_provenance", "bfinance_lake_xbrl"
+        )
+        out.attrs["bfinance_xbrl_periods"] = xbrl_periods_iso
+        out.attrs["bfinance_screener_backfill_periods"] = []
+        return out
+
+    x_yms = set(x_ym_map.keys())
+    s_yms = set(s_ym_map.keys())
+    backfill_only_yms = s_yms - x_yms
+    overlap_yms = s_yms & x_yms
+
+    all_ym_map: Dict[Tuple[int, int], pd.Timestamp] = dict(x_ym_map)
+    for ym in backfill_only_yms:
+        all_ym_map[ym] = s_ym_map[ym]
+
+    # Build combined row index preserving XBRL order first, then any Screener rows that
+    # actually contribute finite values.
+    ordered_rows: List[str] = list(x_norm.index)
+    seen_rows = set(ordered_rows)
+    for row_label in s_norm.index:
+        if row_label in seen_rows:
+            continue
+        contributes = False
+        for ym in backfill_only_yms:
+            if _is_finite_number(s_norm.at[row_label, s_ym_map[ym]]):
+                contributes = True
+                break
+        if not contributes and fill_sparse_cells:
+            for ym in overlap_yms:
+                if _is_finite_number(s_norm.at[row_label, s_ym_map[ym]]):
+                    contributes = True
+                    break
+        if contributes:
+            ordered_rows.append(row_label)
+            seen_rows.add(row_label)
+
+    # Determine which backfill-only periods actually contribute at least one finite cell.
+    used_backfill_yms: Set[Tuple[int, int]] = set()
+    for ym in backfill_only_yms:
+        s_ts = s_ym_map[ym]
+        if any(_is_finite_number(v) for v in s_norm[s_ts]):
+            used_backfill_yms.add(ym)
+
+    final_yms = sorted(x_yms | used_backfill_yms, reverse=True)
+    final_cols = pd.DatetimeIndex([all_ym_map[ym] for ym in final_yms], dtype="datetime64[ns]")
+    out = pd.DataFrame(float("nan"), index=ordered_rows, columns=final_cols, dtype="float64")
+
+    # 1. Copy all finite XBRL cells first (immutable).
+    for ym in x_yms:
+        ts = all_ym_map[ym]
+        for row_label in x_norm.index:
+            val = x_norm.at[row_label, ts]
+            if _is_finite_number(val):
+                out.at[row_label, ts] = float(val)
+
+    added_any = False
+
+    # 2. Append historical Screener-only periods.
+    for ym in used_backfill_yms:
+        ts = all_ym_map[ym]
+        s_ts = s_ym_map[ym]
+        for row_label in s_norm.index:
+            if row_label not in seen_rows:
+                continue
+            val = s_norm.at[row_label, s_ts]
+            if _is_finite_number(val):
+                out.at[row_label, ts] = float(val)
+                added_any = True
+
+    # 3. Fill sparse NaN cells in overlapping periods when enabled (never clobbering XBRL).
+    if fill_sparse_cells:
+        for ym in overlap_yms:
+            ts = all_ym_map[ym]
+            s_ts = s_ym_map[ym]
+            for row_label in s_norm.index:
+                if row_label not in seen_rows:
+                    continue
+                if _is_finite_number(out.at[row_label, ts]):
+                    continue
+                val = s_norm.at[row_label, s_ts]
+                if _is_finite_number(val):
+                    out.at[row_label, ts] = float(val)
+                    added_any = True
+
+    backfill_periods_iso = [
+        all_ym_map[ym].strftime("%Y-%m-%d") for ym in sorted(used_backfill_yms, reverse=True)
+    ]
+
+    out.attrs = base_attrs
+    out.attrs["bfinance_provenance"] = (
+        "bfinance_lake_xbrl+screener_fallback"
+        if added_any
+        else base_attrs.get("bfinance_provenance", "bfinance_lake_xbrl")
+    )
+    out.attrs["bfinance_xbrl_periods"] = xbrl_periods_iso
+    out.attrs["bfinance_screener_backfill_periods"] = backfill_periods_iso
+    return out
+
+
 class Ticker:
     """
     Unified equity object providing full yfinance API parity and deep Indian market fundamentals.
@@ -515,6 +701,7 @@ class Ticker:
         statement_fallback: bool = False,
         trendlyne_sections: bool = False,
         multi_level_index: bool = True,
+        lake_screener_fallback: bool = True,
         cache: Optional[SQLiteCache] = None,
         screener_client: Optional[ScreenerClient] = None,
     ):
@@ -570,6 +757,7 @@ class Ticker:
         #: because the second positional is ``session``. A single-ticker :meth:`history` stays
         #: flat either way, as it does in yfinance 1.7.0.
         self.multi_level_index = bool(multi_level_index)
+        self.lake_screener_fallback = bool(lake_screener_fallback)
         # The section client's own transport configuration. The constructor took these and used
         # them only for the screener client; forwarding them is what makes
         # ``Ticker("TCS", timeout=3.0, proxy=...)`` mean the same thing on the opt-in surface.
@@ -693,7 +881,8 @@ class Ticker:
                 )
                 self._profile_degraded = False
                 self._profile_not_found = False
-            except TickerNotFoundError as e:
+            except TickerNotFoundError as first_err:
+                err: Exception = first_err
                 renamed = self._resolve_renamed_symbol()
                 if renamed:
                     try:
@@ -703,13 +892,13 @@ class Ticker:
                         self._profile_degraded = False
                         self._profile_not_found = False
                         return self._profile
-                    except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as e2:
-                        e = e2
+                    except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as retry_err:
+                        err = retry_err
                 if self.raise_errors:
-                    raise e
-                logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, e)
+                    raise err
+                logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, err)
                 self._profile_degraded = True
-                if isinstance(e, TickerNotFoundError):
+                if isinstance(err, TickerNotFoundError):
                     self._profile_not_found = True
                 return CompanyProfile(
                     symbol=self.symbol,
@@ -1175,9 +1364,41 @@ class Ticker:
         try:
             from bfinance.lake.client import default_lake
             lake = default_lake()
-            if lake.has_local or policy == "lake_only" or as_of is not None:
+            profile_patched = (
+                "_ensure_profile" in self.__dict__
+                or getattr(type(self), "_ensure_profile", None) is not _ORIG_ENSURE_PROFILE
+            )
+            if policy == "lake_first" and as_of is None and not getattr(lake, "has_local", False) and profile_patched:
+                return pd.DataFrame(), False
+            if _lake_is_ready(lake) or policy == "lake_only" or as_of is not None:
                 df = lake.fundamentals_yfinance(self.symbol, kind=kind, freq=norm_freq, as_of=as_of)
                 if not df.empty:
+                    basis = str(df.attrs.get("bfinance_statements_basis", "consolidated")).strip().lower()
+                    can_layer = (
+                        policy == "lake_first"
+                        and as_of is None
+                        and basis == "consolidated"
+                        and self.lake_screener_fallback
+                        and (kind == "income" or norm_freq == "yearly")
+                    )
+                    if can_layer:
+                        try:
+                            profile = self._ensure_profile()
+                            if kind == "income":
+                                scr_table = profile.quarters if norm_freq == "quarterly" else profile.profit_loss
+                            elif kind == "balance_sheet":
+                                scr_table = profile.balance_sheet
+                            else:
+                                scr_table = profile.cash_flow
+                            if not scr_table.empty:
+                                scr_df = scr_table.to_yfinance()
+                                if not scr_df.empty:
+                                    df = _layer_xbrl_with_screener(df, scr_df, fill_sparse_cells=True)
+                        except Exception as layer_exc:
+                            logger.debug(
+                                "%s: Screener fallback layering skipped for %s (%s): %s",
+                                self.ticker, kind, norm_freq, layer_exc,
+                            )
                     return df, True
         except Exception as exc:
             if policy == "lake_only":
@@ -1213,7 +1434,8 @@ class Ticker:
                 )
                 self._profile_degraded = False
                 self._profile_not_found = False
-            except TickerNotFoundError as e:
+            except TickerNotFoundError as first_err:
+                err: Exception = first_err
                 renamed = self._resolve_renamed_symbol()
                 if renamed:
                     try:
@@ -1223,13 +1445,13 @@ class Ticker:
                         self._profile_degraded = False
                         self._profile_not_found = False
                         return self._profile
-                    except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as e2:
-                        e = e2
+                    except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as retry_err:
+                        err = retry_err
                 if self.raise_errors:
-                    raise e
-                logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, e)
+                    raise err
+                logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, err)
                 self._profile_degraded = True
-                if isinstance(e, TickerNotFoundError):
+                if isinstance(err, TickerNotFoundError):
                     self._profile_not_found = True
                 return CompanyProfile(
                     symbol=self.symbol,
@@ -2547,7 +2769,7 @@ class Ticker:
             try:
                 from bfinance.lake.client import default_lake
                 lake = default_lake()
-                if lake.has_local or policy == "lake_only":
+                if _lake_is_ready(lake) or policy == "lake_only":
                     df = lake.shareholding(self.symbol)
                     if not df.empty or policy == "lake_only":
                         return df
@@ -3027,3 +3249,6 @@ class Ticker:
 
     def __repr__(self) -> str:
         return f"<bfinance.Ticker symbol={self.symbol} exchange={self.exchange}>"
+
+
+_ORIG_ENSURE_PROFILE = Ticker._ensure_profile

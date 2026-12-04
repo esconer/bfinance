@@ -8,6 +8,7 @@ Designed for local EOD portfolio risk management (finengine) over Lake / OHLCV D
 
 from __future__ import annotations
 
+import datetime
 import math
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -52,7 +53,15 @@ def _turnover_inr(df: pd.DataFrame) -> Optional[pd.Series]:
 
 
 def _clean_json(obj: Any) -> Any:
-    """Recursively convert NaN/Inf/Timestamp/numpy scalars to strict JSON-safe Python types."""
+    """Recursively convert NaN/Inf/NaT/NA/Timestamp/date/numpy scalars to strict JSON-safe Python types."""
+    if obj is None or obj is pd.NaT or obj is pd.NA:
+        return None
+    if isinstance(obj, dict):
+        return {str(k): _clean_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean_json(v) for v in obj]
+    if isinstance(obj, (bool, np.bool_)):
+        return bool(obj)
     if isinstance(obj, float):
         return obj if math.isfinite(obj) else None
     if isinstance(obj, (np.floating,)):
@@ -60,14 +69,15 @@ def _clean_json(obj: Any) -> Any:
         return val if math.isfinite(val) else None
     if isinstance(obj, (np.integer,)):
         return int(obj)
-    if isinstance(obj, (np.bool_,)):
-        return bool(obj)
     if isinstance(obj, pd.Timestamp):
         return obj.date().isoformat()
-    if isinstance(obj, dict):
-        return {str(k): _clean_json(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_clean_json(v) for v in obj]
+    if isinstance(obj, (datetime.datetime, datetime.date)):
+        return obj.isoformat()
+    try:
+        if pd.isna(obj):
+            return None
+    except (TypeError, ValueError):
+        pass
     return obj
 
 
@@ -106,7 +116,11 @@ def compute_amihud_illiquidity(
     tail = df.sort_index().tail(window + 1)
     close = pd.to_numeric(tail[c_col], errors="coerce")
     ret = close.pct_change().abs()
-    tv_cr = _turnover_inr(tail) / _CRORE
+    tail_tv_inr = _turnover_inr(tail)
+    if tail_tv_inr is None:
+        result["omitted_reason"] = "missing TurnoverValue and Volume columns"
+        return result
+    tv_cr = tail_tv_inr / _CRORE
     valid = ret.notna() & tv_cr.notna() & (tv_cr > 0.0) & np.isfinite(ret)
     n_valid = int(valid.sum())
     result["observations"] = n_valid
@@ -137,11 +151,19 @@ def compute_days_to_liquidate(
     Uses median (not mean) ADV so a single block-deal spike never masks structural illiquidity.
     Returns ``days_to_liquidate=None`` when ADV is unmeasured or zero.
     """
-    if position_value_inr < 0:
-        raise ValueError(f"position_value_inr must be non-negative, got {position_value_inr!r}")
-    if not (0.0 < participation_rate <= 1.0):
-        raise ValueError(f"participation_rate must be in (0, 1], got {participation_rate!r}")
-    if window < 1:
+    if (
+        isinstance(position_value_inr, bool)
+        or not math.isfinite(float(position_value_inr))
+        or position_value_inr < 0
+    ):
+        raise ValueError(f"position_value_inr must be finite and non-negative, got {position_value_inr!r}")
+    if (
+        isinstance(participation_rate, bool)
+        or not math.isfinite(float(participation_rate))
+        or not (0.0 < participation_rate <= 1.0)
+    ):
+        raise ValueError(f"participation_rate must be finite and in (0, 1], got {participation_rate!r}")
+    if isinstance(window, bool) or window < 1:
         raise ValueError(f"window must be >= 1, got {window!r}")
     req_obs = min_obs if min_obs is not None else min(window, max(5, window // 2))
 
@@ -288,8 +310,23 @@ def compute_portfolio_liquidity_limits(
     ``participation_rate``, breach flags, and value-weighted portfolio DTL over measured holdings
     only (unmeasured symbols are listed explicitly in ``unmeasured_symbols`` and never assumed liquid).
     """
-    if max_days <= 0:
-        raise ValueError(f"max_days must be positive, got {max_days!r}")
+    if (
+        isinstance(max_days, bool)
+        or not math.isfinite(float(max_days))
+        or max_days <= 0
+    ):
+        raise ValueError(f"max_days must be finite and positive, got {max_days!r}")
+    if (
+        isinstance(participation_rate, bool)
+        or not math.isfinite(float(participation_rate))
+        or not (0.0 < participation_rate <= 1.0)
+    ):
+        raise ValueError(f"participation_rate must be finite and in (0, 1], got {participation_rate!r}")
+    if isinstance(window, bool) or window < 1:
+        raise ValueError(f"window must be >= 1, got {window!r}")
+    for raw_sym, val in holdings_inr.items():
+        if isinstance(val, bool) or not math.isfinite(float(val)):
+            raise ValueError(f"holdings_inr[{raw_sym!r}] must be finite, got {val!r}")
 
     positions: List[Dict[str, Any]] = []
     unmeasured: Dict[str, str] = {}
@@ -315,7 +352,9 @@ def compute_portfolio_liquidity_limits(
                     "position_value_inr": pos_val,
                     "adv_cr": None,
                     "days_to_liquidate": None,
+                    "liquidity_tier": None,
                     "max_safe_position_inr": None,
+                    "excess_inr": None,
                     "breach": None,
                     "omitted_reason": "no OHLCV frame supplied",
                 }
@@ -336,7 +375,9 @@ def compute_portfolio_liquidity_limits(
                     "position_value_inr": pos_val,
                     "adv_cr": None,
                     "days_to_liquidate": None,
+                    "liquidity_tier": None,
                     "max_safe_position_inr": None,
+                    "excess_inr": None,
                     "breach": None,
                     "omitted_reason": reason,
                 }
@@ -413,7 +454,15 @@ def build_ai_context_india(
             closes = pd.to_numeric(hist[c_col], errors="coerce").dropna()
             if not closes.empty:
                 last_p = float(closes.iloc[-1])
-                price_summary["as_of_date"] = closes.index[-1].date().isoformat()
+                last_idx = closes.index[-1]
+                if last_idx is None or last_idx is pd.NaT:
+                    price_summary["as_of_date"] = None
+                elif isinstance(last_idx, (pd.Timestamp, datetime.datetime)):
+                    price_summary["as_of_date"] = last_idx.date().isoformat()
+                elif isinstance(last_idx, datetime.date):
+                    price_summary["as_of_date"] = last_idx.isoformat()
+                else:
+                    price_summary["as_of_date"] = str(last_idx)
                 price_summary["last_close"] = round(last_p, 2)
                 for label, lookback in (("return_1m_pct", 21), ("return_3m_pct", 63), ("return_1y_pct", 252)):
                     if len(closes) > lookback and closes.iloc[-(lookback + 1)] > 0:
@@ -482,7 +531,10 @@ def build_ai_context_india(
                 qualitative = {
                     "pros_cons": t.pros_cons,
                     "cagrs": t.cagrs,
-                    "concalls": [c.model_dump() for c in t.concalls[:5]],
+                    "concalls": [
+                        c.model_dump() if hasattr(c, "model_dump") else dict(c)
+                        for c in t.concalls[:5]
+                    ],
                     "credit_ratings": t.credit_ratings[:5],
                 }
             except Exception as exc:

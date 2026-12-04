@@ -2,8 +2,8 @@
 Options chain and derivatives data models matching yfinance.
 """
 
-from typing import NamedTuple, Optional, List
-from pydantic import BaseModel, Field
+from typing import NamedTuple, Optional
+from pydantic import BaseModel
 import pandas as pd
 
 

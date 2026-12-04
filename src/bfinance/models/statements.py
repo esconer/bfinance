@@ -29,8 +29,11 @@ from bfinance.utils.exceptions import ParsingError
 #: Indian (Screener.in) row label -> generic yfinance-style row label.
 INDIAN_TO_YFINANCE_LABELS: Dict[str, str] = {
     "Sales": "Total Revenue",
+    "Revenue": "Total Revenue",
     "Expenses": "Total Expenses",
     "Operating Profit": "Operating Income",
+    "Financing Profit": "Operating Income",
+    "Financing Margin %": "Financing Margin %",
     "Other Income": "Other Income Non Operating",
     "Interest": "Interest Expense",
     "Depreciation": "Depreciation And Amortization",
@@ -42,6 +45,7 @@ INDIAN_TO_YFINANCE_LABELS: Dict[str, str] = {
     "Equity Capital": "Common Stock",
     "Reserves": "Retained Earnings",
     "Borrowings": "Total Debt",
+    "Borrowing": "Total Debt",
     "Other Liabilities": "Other Liabilities",
     "Total Liabilities": "Total Liabilities",
     "Fixed Assets": "Net PPE",
@@ -95,6 +99,18 @@ RATIO_LABELS = frozenset({
     "Promoters", "FIIs", "DIIs", "Government", "Public", "No. of Shareholders",
 })
 
+#: Lowercased prefixes of dimensionless ratio/growth labels that must never be scaled by 1e7,
+#: even if tooltip prose was concatenated onto the raw cell label.
+_NON_MONETARY_PREFIXES = (
+    "sales growth",
+    "yoy sales growth",
+    "revenue growth",
+    "yoy revenue growth",
+    "cfo/ebitda",
+    "cfo/op",
+    "financing margin %",
+)
+
 
 def _rows_to_scale(source_labels: Iterable[str]) -> Set[str]:
     """
@@ -131,10 +147,25 @@ def _rows_to_scale(source_labels: Iterable[str]) -> Set[str]:
       because that is the row a caller reads.
     """
     named = PER_SHARE_LABELS | RATIO_LABELS
+    named_lower = {item.lower() for item in named}
+
+    def _is_non_monetary(raw_label: str) -> bool:
+        raw_str = str(raw_label)
+        cleaned = " ".join(raw_str.replace("+", " ").split()).strip()
+        if "%" in raw_str or "%" in cleaned:
+            return True
+        mapped = INDIAN_TO_YFINANCE_LABELS.get(raw_str, INDIAN_TO_YFINANCE_LABELS.get(cleaned, cleaned))
+        if mapped in named or mapped.lower() in named_lower:
+            return True
+        cleaned_lower = cleaned.lower()
+        if cleaned_lower in named_lower:
+            return True
+        return any(cleaned_lower.startswith(prefix) for prefix in _NON_MONETARY_PREFIXES)
+
     return {
         INDIAN_TO_YFINANCE_LABELS.get(label, label)
         for label in source_labels
-        if "%" not in label and INDIAN_TO_YFINANCE_LABELS.get(label, label) not in named
+        if not _is_non_monetary(label)
     }
 
 

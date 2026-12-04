@@ -233,8 +233,8 @@ TABLES: Dict[str, TableSpec] = {
         require_headers=(),
         forbid_headers=("TTM",),
         row_label_signature=_sig(
-            ("Sales",), ("Expenses",), ("Operating Profit",), ("OPM %",),
-            ("Net Profit",), ("EPS in Rs",),
+            ("Sales", "Revenue"), ("Expenses",), ("Operating Profit", "Financing Profit"),
+            ("OPM %", "Financing Margin %"), ("Net Profit",), ("EPS in Rs",),
         ),
         section_id="quarters",
         note=(
@@ -248,8 +248,8 @@ TABLES: Dict[str, TableSpec] = {
         identified_by="section",
         require_headers=("TTM",),
         row_label_signature=_sig(
-            ("Sales",), ("Expenses",), ("Operating Profit",), ("OPM %",),
-            ("Net Profit",), ("EPS in Rs",),
+            ("Sales", "Revenue"), ("Expenses",), ("Operating Profit", "Financing Profit"),
+            ("OPM %", "Financing Margin %"), ("Net Profit",), ("EPS in Rs",),
         ),
         section_id="profit-loss",
         note=(
