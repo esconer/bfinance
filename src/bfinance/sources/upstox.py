@@ -20,6 +20,7 @@ from typing import Any, AsyncIterator, List, Optional, Tuple, Union
 from urllib.parse import quote
 
 import httpx
+import numpy as np
 import pandas as pd
 
 from bfinance.utils.async_bridge import run_async
@@ -52,14 +53,15 @@ def _extract_upstox_error(resp: httpx.Response) -> Tuple[Optional[str], str]:
     """Extract (errorCode, message) from an Upstox JSON error payload."""
     try:
         payload = resp.json()
-        errors = payload.get("errors")
-        if isinstance(errors, list) and errors:
-            first = errors[0] if isinstance(errors[0], dict) else {}
-            code = first.get("errorCode") or first.get("error_code")
-            msg = first.get("message") or str(first)
-            return (str(code) if code else None, str(msg))
-        if isinstance(payload, dict) and payload.get("message"):
-            return (None, str(payload["message"]))
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            if isinstance(errors, list) and errors:
+                first = errors[0] if isinstance(errors[0], dict) else {}
+                code = first.get("errorCode") or first.get("error_code")
+                msg = first.get("message") or str(first)
+                return (str(code) if code else None, str(msg))
+            if payload.get("message"):
+                return (None, str(payload["message"]))
     except Exception:
         pass
     return (None, resp.text[:200] if resp.text else f"HTTP {resp.status_code}")
@@ -180,21 +182,53 @@ class UpstoxClient:
                 if resp.status_code == 429:
                     raise RateLimitExceededError(f"Upstox V3 rate limited (HTTP 429) for {symbol}")
                 if resp.status_code == 200:
-                    candles = (resp.json().get("data") or {}).get("candles") or []
+                    try:
+                        payload = resp.json()
+                    except ValueError as exc:
+                        raise UpstreamServiceError(
+                            f"Upstox V3 returned malformed JSON for {symbol}: {resp.text[:160]!r}"
+                        ) from exc
+                    if not isinstance(payload, dict):
+                        raise UpstreamServiceError(
+                            f"Upstox V3 returned non-object JSON ({type(payload).__name__}) for {symbol}"
+                        )
+                    data_obj = payload.get("data")
+                    if data_obj is not None and not isinstance(data_obj, dict):
+                        raise UpstreamServiceError(
+                            f"Upstox V3 returned malformed 'data' ({type(data_obj).__name__}) for {symbol}"
+                        )
+                    candles = (data_obj or {}).get("candles") or []
+                    if not isinstance(candles, list):
+                        raise UpstreamServiceError(
+                            f"Upstox V3 returned malformed 'candles' ({type(candles).__name__}) for {symbol}"
+                        )
                     if candles:
-                        cdf = pd.DataFrame(candles, columns=["Date", "Open", "High", "Low", "Close", "Volume", "OI"])
-                        idx = pd.to_datetime(cdf["Date"]).dt.tz_localize(None).dt.normalize()
+                        valid_rows = [
+                            row[:6] for row in candles if isinstance(row, (list, tuple)) and len(row) >= 6
+                        ]
+                        if not valid_rows:
+                            raise UpstreamServiceError(
+                                f"Upstox V3 returned {len(candles)} malformed candle row(s) for {symbol}"
+                            )
+                        cdf = pd.DataFrame(valid_rows, columns=["Date", "Open", "High", "Low", "Close", "Volume"])
+                        parsed_dt = pd.to_datetime(cdf["Date"], errors="coerce")
+                        if parsed_dt.dt.tz is not None:
+                            parsed_dt = parsed_dt.dt.tz_localize(None)
+                        idx = parsed_dt.dt.normalize()
+                        ohlc_cols: dict[str, np.ndarray] = {}
+                        for col in ("Open", "High", "Low", "Close"):
+                            arr = pd.to_numeric(cdf[col], errors="coerce").to_numpy(dtype=float)
+                            arr = np.where(np.isfinite(arr), arr, np.nan)
+                            ohlc_cols[col] = arr
+                        vol_arr = pd.to_numeric(cdf["Volume"], errors="coerce").to_numpy(dtype=float)
+                        vol_arr = np.where(np.isfinite(vol_arr) & (vol_arr >= 0), vol_arr, 0.0).astype("int64")
                         sub = pd.DataFrame(
-                            {
-                                "Open": pd.to_numeric(cdf["Open"], errors="coerce").to_numpy(dtype=float),
-                                "High": pd.to_numeric(cdf["High"], errors="coerce").to_numpy(dtype=float),
-                                "Low": pd.to_numeric(cdf["Low"], errors="coerce").to_numpy(dtype=float),
-                                "Close": pd.to_numeric(cdf["Close"], errors="coerce").to_numpy(dtype=float),
-                                "Volume": pd.to_numeric(cdf["Volume"], errors="coerce").fillna(0).to_numpy(dtype="int64"),
-                            },
+                            {**ohlc_cols, "Volume": vol_arr},
                             index=pd.DatetimeIndex(idx, name="Date"),
                         )
-                        frames.append(sub)
+                        sub = sub[sub.index.notna()].dropna(subset=["Close"])
+                        if not sub.empty:
+                            frames.append(sub)
                 elif resp.status_code == 400:
                     code, msg = _extract_upstox_error(resp)
                     if code == "UDAPI100011":
@@ -217,6 +251,10 @@ class UpstoxClient:
         out = pd.concat(frames).sort_index()
         out = out[~out.index.duplicated(keep="last")]
         out = out[(out.index >= pd.Timestamp(start_dt)) & (out.index <= pd.Timestamp(end_dt))]
+        if out.empty:
+            raise TickerNotFoundError(
+                f"Upstox V3 returned no usable candles for {symbol} ({segment}|{resolved_isin}) in {start_dt}..{end_dt}."
+            )
         out.attrs["bfinance_provenance"] = PROVENANCE
         out.attrs["bfinance_synthetic_ohlc"] = False
         out.attrs["bfinance_symbol"] = symbol.strip().upper()

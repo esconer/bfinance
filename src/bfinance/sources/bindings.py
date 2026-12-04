@@ -173,14 +173,14 @@ def call_entry(entry: Any, request: Mapping[str, Any]) -> Any:
     that says which is which.
     """
     try:
-        return entry(dict(request))
+        return _resolved(entry(dict(request)))
     except TypeError as exc:
         # Only a signature complaint is retried. A ``TypeError`` raised *inside* a working call
         # would be re-issued against a different signature, turning one real error into two
         # confusing ones; the guard reads the message rather than the type for that reason.
         if "argument" not in str(exc) and "positional" not in str(exc):
             raise
-        return entry()
+        return _resolved(entry())
 
 
 def _require(request: Mapping[str, Any], *keys: str) -> Dict[str, Any]:

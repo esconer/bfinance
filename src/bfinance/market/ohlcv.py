@@ -16,6 +16,8 @@ except ImportError:  # pragma: no cover - depends on whether that module is inst
     iter_trading_days = None
     BHAVCOPY_MISSING_DATES_ATTR = "bfinance_bhavcopy_missing_dates"  # that module's own name
 
+_DEFAULT_BHAVCOPY_RANGE = bhavcopy_range
+
 logger = logging.getLogger("bfinance")
 
 # The cache-status constants, not the literals: ``bfinance_cache_status`` is what tells a replayed
@@ -1723,6 +1725,16 @@ class OHLCVEngine:
                     f"start=/end=; for the default lookback, pass period='' or period=None."
                 )
 
+        if start is not None and end is not None:
+            _s_chk = pd.Timestamp(start)
+            _e_chk = pd.Timestamp(end)
+            if _s_chk.tzinfo is not None:
+                _s_chk = _s_chk.tz_convert(IST).tz_localize(None)
+            if _e_chk.tzinfo is not None:
+                _e_chk = _e_chk.tz_convert(IST).tz_localize(None)
+            if _s_chk > _e_chk:
+                raise ValueError(f"start ({start}) must be on or before end ({end})")
+
         if prepost:
             logger.debug("%s: prepost=True is a no-op for NSE daily bars.", symbol)
         if back_adjust:
@@ -1763,7 +1775,14 @@ class OHLCVEngine:
         # reason :class:`PriceSourceRouter` exists is to keep that checkable.
         from bfinance.config import get_config
         cfg = get_config()
-        use_lake_default = (not synthetic) and (not price_names) and (self.price_sources is None) and (cfg.policy != "live_only")
+        bhavcopy_patched = bhavcopy_range is not _DEFAULT_BHAVCOPY_RANGE
+        use_lake_default = (
+            (not synthetic)
+            and (not price_names)
+            and (self.price_sources is None)
+            and (cfg.policy != "live_only")
+            and (cfg.policy == "lake_only" or not bhavcopy_patched)
+        )
         cascade_on = bool(price_names) or self.price_sources is not None
         if synthetic:
             bars = await self._fetch_synthetic_bars(clean_symbol, days, raise_errors)
@@ -2875,7 +2894,19 @@ class OHLCVEngine:
         loader = getattr(self.screener, "get_company_profile", None)
         if loader is None:
             return None
-        return await loader(symbol)
+        try:
+            return await loader(symbol)
+        except TickerNotFoundError:
+            from bfinance.config import get_config
+            if get_config().policy != "live_only":
+                try:
+                    from bfinance.lake.client import default_lake
+                    ident = default_lake().resolve(symbol)
+                    if ident.symbol and ident.symbol.upper() != symbol.upper():
+                        return await loader(ident.symbol)
+                except Exception:
+                    pass
+            raise
 
     async def _fetch_synthetic_bars(
         self, clean_symbol: str, days: int, raise_errors: bool
@@ -3086,6 +3117,20 @@ class OHLCVEngine:
 
         if policy == "lake_only":
             raise RealOHLCUnavailableError(f"{symbol}: no bars in Lake for {start_iso}..{end_iso} under policy='lake_only'.")
+        if start is not None and end is not None and len(pd.bdate_range(start_iso, end_iso)) == 0:
+            empty_bars = pd.DataFrame(
+                columns=["Open", "High", "Low", "Close", "Volume"],
+                index=pd.DatetimeIndex([], name="Date", tz=IST),
+            )
+            state = _mirror_state(source="lake_local" if getattr(default_lake(), "has_local", False) else "lake_remote")
+            rec = {
+                "source": "lake-primary",
+                "attempts": [{"source": "lake-primary", "outcome": "served", "called": True, "reason": "weekend-only range has no trading sessions", "basis": "as_traded"}],
+                "degraded": False,
+                "detail": f"no trading sessions in weekend-only window {start_iso}..{end_iso}",
+                "vendor_adjusted": False,
+            }
+            return empty_bars, state, rec, {"truncated": False, "detail": ""}
         if requires and set(requires).issubset({"Close", "Volume"}):
             return await self._fetch_cascade_bars(symbol, clean_symbol, start, end, days, ("marketlens-close",), mirror, requires=requires)
         cfg = get_config()
@@ -3352,10 +3397,16 @@ class OHLCVEngine:
         if market is None or getattr(market, "empty", True):
             if allow_empty:
                 return _empty_symbol_rows(market)
+            if start_iso < BHAVCOPY_FIRST_DATE:
+                raise RealOHLCUnavailableError(
+                    f"{symbol}: NSE bhavcopy returned no data for {start_iso}..{end_iso}. "
+                    f"The archive covers {BHAVCOPY_FIRST_DATE} onward; an earlier window cannot be "
+                    f"served with real OHLC. No bars returned."
+                )
             raise RealOHLCUnavailableError(
-                f"{symbol}: NSE bhavcopy returned no data for {start_iso}..{end_iso}. "
-                f"The archive covers {BHAVCOPY_FIRST_DATE} onward; an earlier window cannot be "
-                f"served with real OHLC. No bars returned."
+                f"{symbol}: NSE bhavcopy returned no data for {start_iso}..{end_iso} "
+                f"(no trading sessions or published bhavcopy files in this window, e.g. weekend "
+                f"or exchange holiday). No bars returned."
             )
 
         missing = [c for c in ("Open", "High", "Low", "Close", "Volume") if c not in market.columns]

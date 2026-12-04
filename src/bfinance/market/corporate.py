@@ -240,7 +240,7 @@ class CorporateActionsEngine:
                 {c: pd.Series(dtype=float) for c in ACTIONS_COLUMNS},
                 index=pd.DatetimeIndex([], name="Date", tz=YF_TZ),
             )
-        df = pd.concat(frames, axis=1).sort_index()
+        df = pd.concat(frames, axis=1, sort=True).sort_index()
         for col in ACTIONS_COLUMNS:
             if col not in df.columns:
                 df[col] = 0.0
@@ -491,7 +491,17 @@ class CorporateActionsEngine:
                 try:
                     from bfinance.lake.client import default_lake
                     lake = default_lake()
-                    if lake.has_local or policy == "lake_only":
+                    _nse_client_patched = False
+                    if policy == "lake_first":
+                        try:
+                            from bfinance.nse import corporate_actions as _nse_ca
+                            _dc = getattr(_nse_ca, "_DEFAULT_CLIENT", None)
+                            _cls = getattr(_nse_ca, "CorporateActionsClient", None)
+                            if not isinstance(_cls, type) or (_dc is not None and not isinstance(_dc, _cls)):
+                                _nse_client_patched = True
+                        except Exception:
+                            pass
+                    if (lake.has_local or bool(getattr(lake, "lake_url", None)) or policy == "lake_only") and not _nse_client_patched:
                         act_df = await asyncio.to_thread(
                             lake.corporate_actions, symbol, include_non_adjusting=True
                         )

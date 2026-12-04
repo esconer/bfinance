@@ -202,7 +202,7 @@ class ScreenerClient:
                 a :class:`~bfinance.cache.sqlite_cache.SQLiteCache` to use that one.
         """
         self.timeout = timeout
-        self.max_retries = max_retries
+        self.max_retries = max(1, int(max_retries))
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
         # One keep-alive client per event loop, reused across every request this client makes.
@@ -390,6 +390,8 @@ class ScreenerClient:
 
         try:
             results = resp.json()
+            if not isinstance(results, list):
+                return []
             if self.cache and results:
                 self.cache.set(
                     cache_key, results, category="search", ttl_hours=self.ttl_hours("search")
@@ -521,6 +523,10 @@ class ScreenerClient:
 
         main_html = resp.text
         final_url = str(resp.url)
+        if "/login" in final_url.lower():
+            raise UpstreamServiceError(
+                f"Screener.in redirected '{symbol}' to a login wall ({final_url})."
+            )
 
         # 2. Company id rides on the page we just fetched.
         #    This used to be a separate resolve_company_id() call first, which hit the
@@ -651,7 +657,17 @@ class ScreenerClient:
             resp = await self._send_with_retry(url)
             if resp.status_code != 200:
                 raise UpstreamServiceError(f"Chart API error for '{symbol}' ({q_param}): {resp.status_code}")
-            raw_json = resp.json()
+            try:
+                raw_json = resp.json()
+            except ValueError as exc:
+                raise UpstreamServiceError(
+                    f"Screener.in chart API returned non-JSON for '{symbol}' ({q_param}): "
+                    f"{resp.text[:160]!r}"
+                ) from exc
+            if not isinstance(raw_json, dict):
+                raise UpstreamServiceError(
+                    f"Screener.in chart API returned non-object JSON ({type(raw_json).__name__}) for '{symbol}'"
+                )
             if self.cache:
                 self.cache.set(
                     cache_key, raw_json, category="chart", ttl_hours=self.ttl_hours("chart")

@@ -1318,8 +1318,9 @@ def _rows_to_frame(
         # all-NaN frame that still "succeeds". See the identical note in bfinance.nse.marketlens
         # and CONTEXT.md 9.22. ``np.asarray`` rather than ``.to_numpy()`` because pandas 3 returns
         # an ndarray from ``to_numeric`` where pandas 2 returned a Series.
-        data[name] = np.asarray(pd.to_numeric([row[positions[name]] for row in rows],
-                                             errors="coerce"))
+        arr = np.asarray(pd.to_numeric([row[positions[name]] for row in rows],
+                                       errors="coerce"), dtype=float)
+        data[name] = np.where(np.isfinite(arr), arr, np.nan)
 
     close = data["close_price"]
     if bool(pd.isna(close).all()):

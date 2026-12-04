@@ -2,6 +2,7 @@
 Historical valuation multiples and price time series engine from Screener.in.
 """
 
+import math
 from typing import Any, Dict
 import pandas as pd
 from bfinance.utils.formatting import parse_indian_number
@@ -73,26 +74,32 @@ class ScreenerChartEngine:
         on the empty-payload path. Pure: no network, no clock, and no claim about where the
         argument came from.
         """
+        if not isinstance(raw_json, dict):
+            return _publish(pd.DataFrame())
         datasets = raw_json.get("datasets", [])
-        if not datasets:
+        if not isinstance(datasets, list) or not datasets:
             return _publish(pd.DataFrame())
 
         series_dict: Dict[str, Dict[str, float]] = {}
         for ds in datasets:
+            if not isinstance(ds, dict):
+                continue
             metric_name = ds.get("metric", "value")
             values = ds.get("values", [])
+            if not isinstance(values, list):
+                continue
             data_map: Dict[str, float] = {}
             for item in values:
-                if len(item) >= 2:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
                     date_str = str(item[0])
                     num_val = parse_indian_number(item[1])
-                    if num_val is not None:
+                    if num_val is not None and math.isfinite(num_val):
                         data_map[date_str] = num_val
             series_dict[metric_name] = data_map
 
         df = pd.DataFrame(series_dict)
         if not df.empty:
-            df.index = pd.to_datetime(df.index)
-            df = df.sort_index()
+            df.index = pd.to_datetime(df.index, errors="coerce")
+            df = df[df.index.notna()].sort_index()
             df.index.name = "Date"
         return _publish(df)

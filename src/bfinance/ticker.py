@@ -600,6 +600,10 @@ class Ticker:
         # True while the last profile load failed and produced only the empty fallback.
         # Without it, one cached fallback latches _info/_fast_info shut for good.
         self._profile_degraded: bool = False
+        # True when the symbol is deterministically absent on Screener.in (index or 404),
+        # avoiding repeated 404 network round-trips across properties while still retrying
+        # transient UpstreamServiceError (403/5xx).
+        self._profile_not_found: bool = False
         # One sentence per non-fatal degradation, naming what is missing and why. Exposed through
         # `data_warnings` so a caller holding a missing field can read the reason instead of
         # having to guess -- a 52-week range that is absent because history failed used to be
@@ -645,8 +649,34 @@ class Ticker:
         return tuple(self._degradations)
 
     # ------------------------------------------------------------- Internal loader
+    def _is_index_symbol(self) -> bool:
+        return self.ticker.startswith("^") or self.symbol.startswith("^")
+
+    def _resolve_renamed_symbol(self) -> Optional[str]:
+        from bfinance.config import get_config
+        if get_config().policy == "live_only":
+            return None
+        try:
+            from bfinance.lake.client import default_lake
+            ident = default_lake().resolve(self.symbol)
+            if ident.symbol and ident.symbol.upper() != self.symbol.upper():
+                return ident.symbol
+        except Exception:
+            pass
+        return None
+
     def _ensure_profile(self, force_refresh: bool = False) -> CompanyProfile:
+        if force_refresh:
+            self._profile_not_found = False
         if self._profile is None or force_refresh:
+            if self._profile_not_found and not force_refresh:
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
+            if self._is_index_symbol():
+                if self.raise_errors:
+                    raise TickerNotFoundError(f"Index ticker {self.ticker!r} has no company fundamentals on Screener.in")
+                self._profile_degraded = True
+                self._profile_not_found = True
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             from bfinance.config import get_config
             if get_config().policy == "lake_only":
                 err = UpstreamServiceError(
@@ -662,14 +692,35 @@ class Ticker:
                     self.screener_client.get_company_profile(self.symbol, force_refresh=force_refresh)
                 )
                 self._profile_degraded = False
-            except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as e:
+                self._profile_not_found = False
+            except TickerNotFoundError as e:
+                renamed = self._resolve_renamed_symbol()
+                if renamed:
+                    try:
+                        self._profile = run_async(
+                            self.screener_client.get_company_profile(renamed, force_refresh=force_refresh)
+                        )
+                        self._profile_degraded = False
+                        self._profile_not_found = False
+                        return self._profile
+                    except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as e2:
+                        e = e2
+                if self.raise_errors:
+                    raise e
+                logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, e)
+                self._profile_degraded = True
+                if isinstance(e, TickerNotFoundError):
+                    self._profile_not_found = True
+                return CompanyProfile(
+                    symbol=self.symbol,
+                    company_id=0,
+                    name=self.ticker,
+                )
+            except (UpstreamServiceError, BFinanceError) as e:
                 if self.raise_errors:
                     raise
                 logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, e)
-                # The fallback is RETURNED, never stored. `self._profile` is what suppresses
-                # the refetch below, so assigning it here turned a single transient block
-                # (a 403 lasts one request) into a permanently empty Ticker for the life of
-                # the object. Leaving it None means the next access retries.
+                # Transient upstream errors are not permanently latched; next access retries.
                 self._profile_degraded = True
                 return CompanyProfile(
                     symbol=self.symbol,
@@ -1061,7 +1112,16 @@ class Ticker:
         try:
             from bfinance.lake.client import default_lake
             lake = default_lake()
-            if not (lake.has_local or policy == "lake_only"):
+            if policy == "lake_first":
+                try:
+                    from bfinance.nse import corporate_actions as _nse_ca
+                    _dc = getattr(_nse_ca, "_DEFAULT_CLIENT", None)
+                    _cls = getattr(_nse_ca, "CorporateActionsClient", None)
+                    if not isinstance(_cls, type) or getattr(_cls, "__module__", "") != "bfinance.nse.corporate_actions" or (_dc is not None and not isinstance(_dc, _cls)):
+                        return None
+                except Exception:
+                    pass
+            if not (lake.has_local or bool(getattr(lake, "lake_url", None)) or policy == "lake_only"):
                 return None
             act_df = lake.corporate_actions(self.symbol, include_non_adjusting=False)
             if act_df is None or act_df.empty:
@@ -1126,7 +1186,17 @@ class Ticker:
 
     async def get_profile_async(self, force_refresh: bool = False) -> CompanyProfile:
         """Async variant of profile getter."""
+        if force_refresh:
+            self._profile_not_found = False
         if self._profile is None or force_refresh:
+            if self._profile_not_found and not force_refresh:
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
+            if self._is_index_symbol():
+                if self.raise_errors:
+                    raise TickerNotFoundError(f"Index ticker {self.ticker!r} has no company fundamentals on Screener.in")
+                self._profile_degraded = True
+                self._profile_not_found = True
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             from bfinance.config import get_config
             if get_config().policy == "lake_only":
                 err = UpstreamServiceError(
@@ -1142,11 +1212,34 @@ class Ticker:
                     self.symbol, force_refresh=force_refresh
                 )
                 self._profile_degraded = False
-            except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as e:
+                self._profile_not_found = False
+            except TickerNotFoundError as e:
+                renamed = self._resolve_renamed_symbol()
+                if renamed:
+                    try:
+                        self._profile = await self.screener_client.get_company_profile(
+                            renamed, force_refresh=force_refresh
+                        )
+                        self._profile_degraded = False
+                        self._profile_not_found = False
+                        return self._profile
+                    except (TickerNotFoundError, UpstreamServiceError, BFinanceError) as e2:
+                        e = e2
+                if self.raise_errors:
+                    raise e
+                logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, e)
+                self._profile_degraded = True
+                if isinstance(e, TickerNotFoundError):
+                    self._profile_not_found = True
+                return CompanyProfile(
+                    symbol=self.symbol,
+                    company_id=0,
+                    name=self.ticker,
+                )
+            except (UpstreamServiceError, BFinanceError) as e:
                 if self.raise_errors:
                     raise
                 logger.warning("%s: No fundamentals found (%s). Returning empty profile fallback.", self.ticker, e)
-                # Not cached — see the note in _ensure_profile().
                 self._profile_degraded = True
                 return CompanyProfile(
                     symbol=self.symbol,
@@ -1183,7 +1276,7 @@ class Ticker:
         It never depends on ``info`` having been called; the reuse is an optimisation on one
         ordering, and both orderings now compute from one price basis.
         """
-        if self._fast_info is None or self._profile_degraded:
+        if self._fast_info is None or (self._profile_degraded and not self._profile_not_found):
             profile = self._ensure_profile()
             latest_p = profile.ratios.current_price
             hist = self._history_for_metadata
@@ -1225,7 +1318,7 @@ class Ticker:
         ``mostRecentQuarter``) are omitted, never ``None``, when their source is absent.
         Test availability with ``key in info`` rather than against a fixed length.
         """
-        if self._info is None or self._profile_degraded:
+        if self._info is None or (self._profile_degraded and not self._profile_not_found):
             profile = self._ensure_profile()
             latest_p = profile.ratios.current_price
             hist = self._history_for_metadata

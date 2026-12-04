@@ -192,10 +192,12 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import random
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -464,7 +466,7 @@ def corporate_actions_url(
     clean_index = validate_index(index)
     parts = [f"index={clean_index}"]
     if symbol is not None:
-        parts.append(f"symbol={validate_nse_symbol(symbol)}")
+        parts.append(f"symbol={quote(validate_nse_symbol(symbol), safe='')}")
     first = _fmt_day(start)
     last = _fmt_day(end)
     if first:
@@ -568,7 +570,7 @@ def parse_dividend_amount(subject: str, face_value: Optional[float]) -> Tuple[Op
     if amounts:
         return round(sum(amounts), 4), "per_share"
     pct = _DIVIDEND_PCT_RE.search(subject)
-    if pct and face_value:
+    if pct and face_value is not None and math.isfinite(face_value) and face_value > 0:
         try:
             rate = float(pct.group(1).replace(",", ""))
         except ValueError:
@@ -596,7 +598,7 @@ def parse_bonus_ratio(subject: str) -> Optional[float]:
         a, b = int(match.group(1)), int(match.group(2))
     except ValueError:
         return None
-    if b <= 0 or a < 0 or b > MAX_BONUS_DENOMINATOR:
+    if b <= 0 or a <= 0 or b > MAX_BONUS_DENOMINATOR:
         return None
     return round((a + b) / b, 6)
 
@@ -614,14 +616,14 @@ def parse_subdivision_ratio(subject: str) -> Optional[float]:
     if keyword is None:
         return None
 
-    target_match = _TO_AMT_RE.search(subject)
+    target_match = _TO_AMT_RE.search(subject, keyword.end()) or _TO_AMT_RE.search(subject)
     if target_match is None:
         return None
     # The source amount is the one the subject explicitly attributes to "from"/"frm". When neither
     # word is present (the older "Fv Split Rs.10/- To Rs.5/" filings) it is the first currency
     # amount that follows the split keyword -- not the first amount in the string, which on a
     # composite subject is the dividend.
-    source_match = _FROM_AMT_RE.search(subject)
+    source_match = _FROM_AMT_RE.search(subject, keyword.end()) or _FROM_AMT_RE.search(subject)
     if source_match is None:
         tail = subject[keyword.end():]
         first_amount = _AMOUNT_RE.search(tail)

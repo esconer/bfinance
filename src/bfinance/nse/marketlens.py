@@ -253,6 +253,10 @@ class MarketLensClient:
         Raises rather than returning an empty frame — an empty ``data`` list is what the endpoint
         returns for a bad symbol, a bad period, or a genuine outage, and those must not look alike.
         """
+        if not isinstance(payload, dict):
+            raise UpstreamServiceError(
+                f"MarketLens returned non-object payload ({type(payload).__name__}) for {symbol}."
+            )
         rows = payload.get("data")
         if not isinstance(rows, list) or not rows:
             raise TickerNotFoundError(
@@ -285,8 +289,10 @@ class MarketLensClient:
         # NOTE: values are passed as numpy arrays, not Series. A Series carries a RangeIndex
         # which pandas reindexes against the explicit DatetimeIndex below, silently producing
         # an all-NaN frame that still "succeeds". See CONTEXT.md 9.22.
-        close = pd.to_numeric(frame["price"], errors="coerce").to_numpy()
-        volume = pd.to_numeric(frame["volume"], errors="coerce").fillna(0).to_numpy()
+        close = pd.to_numeric(frame["price"], errors="coerce").to_numpy(dtype=float)
+        close = np.where(np.isfinite(close), close, np.nan)
+        volume = pd.to_numeric(frame["volume"], errors="coerce").to_numpy(dtype=float)
+        volume = np.where(np.isfinite(volume), volume, 0.0)
 
         # The intraday feed emits impossible volumes. Measured on the 2026-09-25 RELIANCE
         # session: 100 of 372 bars carried a NEGATIVE volume (-1 to -4) and 75 carried 0, so
@@ -405,6 +411,10 @@ class MarketLensClient:
             raise ValueError("query must be a non-empty string")
         url = f"{self.BASE_URL}/api/search"
         payload = await self._get_json(f"{url}?q={quote(clean, safe='')}")
+        if not isinstance(payload, dict):
+            raise UpstreamServiceError(
+                f"MarketLens search returned non-object payload ({type(payload).__name__}) for {clean!r}."
+            )
         rows = payload.get("data") or []
         if not rows:
             return pd.DataFrame(columns=["ticker", "name", "description", "matchScore", "marketCap"])

@@ -221,7 +221,7 @@ class Screen:
         try:
             from bfinance.lake.client import default_lake
             lake = default_lake()
-            if not (lake.has_local or policy == "lake_only"):
+            if not (lake.has_local or bool(getattr(lake, "lake_url", None)) or policy == "lake_only"):
                 return None
             raw = lake.screener()
             if raw is None or raw.empty:
@@ -246,7 +246,7 @@ class Screen:
             mask = self.lake_filter_fn(raw)
             filtered = raw.loc[mask.fillna(False)]
             out = _normalize_lake_screener(filtered, lake=lake)
-            out.sort_values(by="MarketCap_Cr", ascending=False, inplace=True, na_position="last")
+            out = out.sort_values(by="MarketCap_Cr", ascending=False, na_position="last")
             if max_stocks is not None:
                 out = out.head(max_stocks)
             out = out.reset_index(drop=True)
