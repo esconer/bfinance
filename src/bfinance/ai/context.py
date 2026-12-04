@@ -252,10 +252,15 @@ class AIContextBuilder:
         # 11. Earnings Conference Calls
         if "concalls" in active and profile.concalls:
             lines.append(f"\n## Recent Conference Calls & Transcripts (Latest {max_concalls})")
+            def _f(obj: Any, key: str, default: Any = None) -> Any:
+                return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
             for call in profile.concalls[:max_concalls]:
-                audio_tag = f" | [Audio MP3]({call.audio_url})" if call.audio_url else ""
-                transcript_tag = f" | [PDF Transcript]({call.transcript_url})" if call.transcript_url else ""
-                lines.append(f"- **{call.date}**: {call.title}{transcript_tag}{audio_tag}")
+                audio_url = _f(call, "audio_url")
+                transcript_url = _f(call, "transcript_url")
+                audio_tag = f" | [Audio MP3]({audio_url})" if audio_url else ""
+                transcript_tag = f" | [PDF Transcript]({transcript_url})" if transcript_url else ""
+                lines.append(f"- **{_f(call, 'date', '')}**: {_f(call, 'title', '')}{transcript_tag}{audio_tag}")
 
         # 12. Peer Benchmarking
         if "peers" in active and profile.peers:
@@ -269,22 +274,28 @@ class AIContextBuilder:
         if "documents" in active and (
             profile.annual_reports or profile.credit_ratings or profile.announcements
         ):
+            def _doc_f(obj: Any, key: str, default: Any = None) -> Any:
+                return obj.get(key, default) if isinstance(obj, dict) else getattr(obj, key, default)
+
             lines.append("\n## Corporate Filings & Documents")
             if profile.annual_reports:
                 lines.append("### Annual Reports")
                 for doc in profile.annual_reports[:max_years]:
-                    yr = f" ({doc.year})" if getattr(doc, "year", None) else ""
-                    lines.append(f"- **{doc.title}**{yr}: {doc.url}")
+                    yr_val = _doc_f(doc, "year")
+                    yr = f" ({yr_val})" if yr_val else ""
+                    lines.append(f"- **{_doc_f(doc, 'title', 'Annual Report')}**{yr}: {_doc_f(doc, 'url', '')}")
             if profile.credit_ratings:
                 lines.append("### Credit Ratings")
                 for doc in profile.credit_ratings[:5]:
-                    dt = f" ({doc.date})" if getattr(doc, "date", None) else ""
-                    lines.append(f"- **{doc.title}**{dt}: {doc.url}")
+                    dt_val = _doc_f(doc, "date")
+                    dt = f" ({dt_val})" if dt_val else ""
+                    lines.append(f"- **{_doc_f(doc, 'title', 'Credit Rating')}**{dt}: {_doc_f(doc, 'url', '')}")
             if profile.announcements:
                 lines.append("### Recent Corporate Announcements")
                 for doc in profile.announcements[:5]:
-                    dt = f" ({doc.date})" if getattr(doc, "date", None) else ""
-                    lines.append(f"- **{doc.title}**{dt}: {doc.url}")
+                    dt_val = _doc_f(doc, "date")
+                    dt = f" ({dt_val})" if dt_val else ""
+                    lines.append(f"- **{_doc_f(doc, 'title', 'Announcement')}**{dt}: {_doc_f(doc, 'url', '')}")
 
         # Deliberately NOT filtered. The old line was
         #     "\n".join([line for line in lines if line.strip() != ""])
