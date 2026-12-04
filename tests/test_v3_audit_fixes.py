@@ -184,6 +184,7 @@ def test_lake_client_bounded_caches_and_no_permanent_negative_index_cache(monkey
     assert data is not None and "RELIANCE" in data["tickers"]
 
     # Bounded _remote_tables LRU cap (32)
+    pytest.importorskip("pyarrow")
     buf = io.BytesIO()
     pd.DataFrame({"a": [1]}).to_parquet(buf)
     pq_bytes = buf.getvalue()

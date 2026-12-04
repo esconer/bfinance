@@ -8,14 +8,17 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import polars as pl
-import pyarrow as pa
 import pytest
+
+pl = pytest.importorskip("polars")
+pa = pytest.importorskip("pyarrow")
+pytest.importorskip("duckdb")
 
 from bfinance.lake.client import LakeClient, _apply_adjustments, _first_col
 
 
 def _write_pq(path: Path, df: pd.DataFrame) -> None:
+    pytest.importorskip("pyarrow")
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(path, index=False)
 
@@ -379,6 +382,7 @@ def test_panel_bse_batch_and_return_types(tmp_path: Path) -> None:
 # ------------------------------------------------------------------ Live Smoke Test Against datalake-latest
 
 
+@pytest.mark.live
 def test_live_datalake_latest_core_parity() -> None:
     """Live smoke check against GitHub Releases datalake-latest (skips if network unavailable)."""
     with LakeClient(lake_dir=None) as client:

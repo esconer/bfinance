@@ -287,11 +287,11 @@ _VERIFIED_PRE2007_ACTIONS: Tuple[Dict[str, Any], ...] = (
 
 _ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{1,2}-\d{1,2}(?:[T\s].*)?$")
 
-_LIVE_PUBLIC_UA = (
-    "Mozilla/5.0 (compatible; Google-Agent; "
-    "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
-)
+_LIVE_PUBLIC_UA = "bfinance/0.3.0"
 _LIVE_PUBLIC_TIMEOUT = 15.0
+_LIVE_PUBLIC_PACE_MS = 100.0
+_LIVE_PUBLIC_CACHE_TTL_SECONDS = 4 * 3600.0
+_AMFI_AUM_EMPTY_COLUMNS = ("Date", "Category", "AUM_Cr", "NetFlow_Cr", "Folios")
 _FRED_MACRO_SERIES: Tuple[Tuple[str, str], ...] = (
     ("INDIRLTLT01STM", "India10Y_Pct"),
     ("IRSTCI01INM156N", "IndiaShortRate_Pct"),
@@ -622,7 +622,8 @@ def _apply_adjustments(
                         sm_val = float(row["ShareMultiplier"])
                         if np.isfinite(sm_val) and sm_val > 0.0 and sm_val != 1.0:
                             cur = out.loc[idx, "Stock Splits"]
-                            out.loc[idx, "Stock Splits"] = sm_val if cur == 0.0 else cur * sm_val
+                            cur_f = float(cur) if pd.notna(cur) and np.isfinite(cur) else 0.0
+                            out.loc[idx, "Stock Splits"] = sm_val if cur_f <= 0.0 else cur_f * sm_val
             future_splits = act[(act["ExDate"] > max_dt) & (act["ShareMultiplier"] != 1.0)]
             if not future_splits.empty:
                 prod_val = float(future_splits["ShareMultiplier"].prod())
@@ -748,10 +749,14 @@ class LakeClient:
         self._remote_aliases_by_canon: Dict[str, Dict[str, Tuple[str, ...]]] = {}
         self._remote_dossiers: OrderedDict[str, Dict[str, pd.DataFrame]] = OrderedDict()
         self._remote_tables: OrderedDict[str, pd.DataFrame] = OrderedDict()
+        self._live_public_cache_ttl: float = _LIVE_PUBLIC_CACHE_TTL_SECONDS
         self._live_fx_cache: Optional[pd.DataFrame] = None
         self._live_fx_cache_start: Optional[pd.Timestamp] = None
+        self._live_fx_cache_ts: float = 0.0
         self._live_macro_cache: Optional[pd.DataFrame] = None
+        self._live_macro_cache_ts: float = 0.0
         self._live_amfi_aum_cache: Optional[pd.DataFrame] = None
+        self._live_amfi_aum_cache_ts: float = 0.0
 
     @property
     def _http(self) -> httpx.Client:
@@ -822,8 +827,11 @@ class LakeClient:
             self._remote_tables.clear()
             self._live_fx_cache = None
             self._live_fx_cache_start = None
+            self._live_fx_cache_ts = 0.0
             self._live_macro_cache = None
+            self._live_macro_cache_ts = 0.0
             self._live_amfi_aum_cache = None
+            self._live_amfi_aum_cache_ts = 0.0
             if self._duck is not None:
                 try:
                     self._duck.close()
@@ -1525,7 +1533,8 @@ class LakeClient:
                     else:
                         idx_pos = int(np.searchsorted(trading_dates, ex_dt.to_datetime64(), side="left"))
                         if 0 <= idx_pos < len(df):
-                            cur_sp = float(pd.to_numeric(df.loc[idx_pos, "Stock Splits"], errors="coerce") or 0.0)
+                            raw_sp = pd.to_numeric(df.loc[idx_pos, "Stock Splits"], errors="coerce")
+                            cur_sp = float(raw_sp) if pd.notna(raw_sp) and np.isfinite(raw_sp) else 0.0
                             df.loc[idx_pos, "Stock Splits"] = mult if cur_sp <= 0.0 else cur_sp * mult
                             if idx_pos > 0:
                                 if _C_ADJCLOSE in df.columns:
@@ -2358,16 +2367,40 @@ class LakeClient:
         out.attrs["bfinance_provenance"] = provenance
         return out
 
+    def _live_public_get(self, url: str) -> httpx.Response:
+        """Fetch a public fallback URL via the shared LakeClient HTTP client and host pacing."""
+        from bfinance.utils.pacing import pace_host_sync
+
+        cur_url = url
+        resp: Any = None
+        for _ in range(5):
+            pace_host_sync(cur_url, _LIVE_PUBLIC_PACE_MS)
+            resp = self._http.get(cur_url)
+            status = getattr(resp, "status_code", None)
+            if status in (301, 302, 303, 307, 308):
+                headers = getattr(resp, "headers", None) or {}
+                loc = headers.get("location") or headers.get("Location")
+                if not loc:
+                    return resp
+                cur_url = str(httpx.URL(cur_url).join(str(loc)))
+                continue
+            return resp
+        return resp
+
     def _fetch_live_amfi_monthly_aum(self) -> pd.DataFrame:
+        now = time.monotonic()
         with self._lock:
-            if self._live_amfi_aum_cache is not None:
+            if (
+                self._live_amfi_aum_cache is not None
+                and (now - self._live_amfi_aum_cache_ts) < self._live_public_cache_ttl
+            ):
                 return self._live_amfi_aum_cache.copy()
 
         try:
             from bfinance import flows as _flows
         except Exception as exc:
             logger.debug("Live AMFI monthly AUM import failed: %s", exc)
-            return pd.DataFrame()
+            return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
 
         idx_df = pd.DataFrame()
         wb_df = pd.DataFrame()
@@ -2400,13 +2433,8 @@ class LakeClient:
                             res = transport(latest_url)
                             raw_bytes = res.content if getattr(res, "ok", False) else b""
                         else:
-                            with httpx.Client(
-                                headers={"User-Agent": _LIVE_PUBLIC_UA},
-                                follow_redirects=True,
-                                timeout=_LIVE_PUBLIC_TIMEOUT,
-                            ) as client:
-                                resp = client.get(latest_url)
-                                raw_bytes = resp.content if resp.status_code == 200 else b""
+                            resp = self._live_public_get(latest_url)
+                            raw_bytes = resp.content if getattr(resp, "status_code", None) == 200 else b""
                         if raw_bytes:
                             parsed = parse_wb(raw_bytes, source_url=latest_url)
                             if isinstance(parsed, pd.DataFrame) and not parsed.empty:
@@ -2422,21 +2450,26 @@ class LakeClient:
                         logger.debug("Live AMFI monthly_report fallback failed: %s", exc)
         except Exception as exc:
             logger.debug("Live AMFI MutualFundClient fallback failed: %s", exc)
-            return pd.DataFrame()
+            return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
 
-        df = wb_df if not wb_df.empty else idx_df
-        if df.empty:
-            return pd.DataFrame()
+        if wb_df.empty:
+            if latest_url or not idx_df.empty:
+                logger.warning(
+                    "AMFI monthly AUM workbook could not be parsed; returning empty AUM schema "
+                    "instead of report index metadata."
+                )
+            return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
 
-        out = df.copy()
+        out = wb_df.copy()
         if out.index.name is not None and out.index.name not in out.columns:
             out = out.reset_index()
-        as_of = df.attrs.get("bfinance_as_of")
+        as_of = wb_df.attrs.get("bfinance_as_of")
         if as_of and _first_col(out, (_C_DATE, "Month", "ReportDate", "AsOfDate", "TradeDate")) is None:
             out["Month"] = as_of
 
         with self._lock:
             self._live_amfi_aum_cache = out.copy()
+            self._live_amfi_aum_cache_ts = time.monotonic()
         return out
 
     def amfi_monthly_aum(
@@ -2447,7 +2480,7 @@ class LakeClient:
     ) -> pd.DataFrame:
         """Monthly AMFI mutual-fund AUM / net flows from Lake with live MutualFundClient fallback."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
-            return pd.DataFrame()
+            return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
         pol = get_config().policy
         if pol != "live_only":
             try:
@@ -2464,10 +2497,10 @@ class LakeClient:
                     provenance="bfinance_lake_amfi_monthly_aum",
                 )
         if pol == "lake_only":
-            return pd.DataFrame()
+            return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
         live_df = self._fetch_live_amfi_monthly_aum()
         if live_df.empty:
-            return pd.DataFrame()
+            return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
         return self._format_amfi_monthly_aum(
             live_df,
             start=start,
@@ -2696,11 +2729,13 @@ class LakeClient:
 
     def _fetch_live_fx_rates(self, *, start: Optional[Union[str, date]] = None) -> pd.DataFrame:
         req_start = _to_naive_ts(start) if start is not None else pd.Timestamp("1999-01-04")
+        now = time.monotonic()
         with self._lock:
             if (
                 self._live_fx_cache is not None
                 and self._live_fx_cache_start is not None
                 and req_start >= self._live_fx_cache_start
+                and (now - self._live_fx_cache_ts) < self._live_public_cache_ttl
             ):
                 return self._live_fx_cache.copy()
 
@@ -2711,70 +2746,57 @@ class LakeClient:
         )
         fred_url = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXINUS"
         df = pd.DataFrame()
-        try:
-            with httpx.Client(
-                headers={"User-Agent": _LIVE_PUBLIC_UA},
-                follow_redirects=True,
-                timeout=_LIVE_PUBLIC_TIMEOUT,
-            ) as client:
-                for url in frankfurter_urls:
-                    try:
-                        resp = client.get(url)
-                        if resp.status_code == 200:
-                            parsed = self._parse_frankfurter_fx(resp.json())
-                            if not parsed.empty:
-                                df = parsed
-                                break
-                    except Exception as exc:
-                        logger.debug("Live FX fetch failed for %s: %s", url, exc)
-                if df.empty:
-                    try:
-                        resp = client.get(fred_url)
-                        if resp.status_code == 200:
-                            fred_df = self._parse_fred_csv(resp.text, "USDINR")
-                            if not fred_df.empty:
-                                fred_df["EURINR"] = np.nan
-                                fred_df["GBPINR"] = np.nan
-                                fred_df["JPYINR"] = np.nan
-                                fred_df["Source"] = "FRED"
-                                df = fred_df[["Date", "USDINR", "EURINR", "GBPINR", "JPYINR", "Source"]]
-                    except Exception as exc:
-                        logger.debug("Live FX FRED fallback failed: %s", exc)
-        except Exception as exc:
-            logger.debug("Live FX client setup failed: %s", exc)
-            return pd.DataFrame()
+        for url in frankfurter_urls:
+            try:
+                resp = self._live_public_get(url)
+                if resp.status_code == 200:
+                    parsed = self._parse_frankfurter_fx(resp.json())
+                    if not parsed.empty:
+                        df = parsed
+                        break
+            except Exception as exc:
+                logger.debug("Live FX fetch failed for %s: %s", url, exc)
+        if df.empty:
+            try:
+                resp = self._live_public_get(fred_url)
+                if resp.status_code == 200:
+                    fred_df = self._parse_fred_csv(resp.text, "USDINR")
+                    if not fred_df.empty:
+                        fred_df["EURINR"] = np.nan
+                        fred_df["GBPINR"] = np.nan
+                        fred_df["JPYINR"] = np.nan
+                        fred_df["Source"] = "FRED"
+                        df = fred_df[["Date", "USDINR", "EURINR", "GBPINR", "JPYINR", "Source"]]
+            except Exception as exc:
+                logger.debug("Live FX FRED fallback failed: %s", exc)
 
         if not df.empty:
             with self._lock:
                 self._live_fx_cache = df.copy()
                 self._live_fx_cache_start = req_start
+                self._live_fx_cache_ts = time.monotonic()
         return df
 
     def _fetch_live_macro_rates(self) -> pd.DataFrame:
+        now = time.monotonic()
         with self._lock:
-            if self._live_macro_cache is not None:
+            if (
+                self._live_macro_cache is not None
+                and (now - self._live_macro_cache_ts) < self._live_public_cache_ttl
+            ):
                 return self._live_macro_cache.copy()
 
         series_frames: List[pd.DataFrame] = []
-        try:
-            with httpx.Client(
-                headers={"User-Agent": _LIVE_PUBLIC_UA},
-                follow_redirects=True,
-                timeout=_LIVE_PUBLIC_TIMEOUT,
-            ) as client:
-                for series_id, col_name in _FRED_MACRO_SERIES:
-                    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-                    try:
-                        resp = client.get(url)
-                        if resp.status_code == 200:
-                            part = self._parse_fred_csv(resp.text, col_name)
-                            if not part.empty:
-                                series_frames.append(part.set_index("Date"))
-                    except Exception as exc:
-                        logger.debug("Live macro FRED fetch failed for %s: %s", series_id, exc)
-        except Exception as exc:
-            logger.debug("Live macro client setup failed: %s", exc)
-            return pd.DataFrame()
+        for series_id, col_name in _FRED_MACRO_SERIES:
+            url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+            try:
+                resp = self._live_public_get(url)
+                if resp.status_code == 200:
+                    part = self._parse_fred_csv(resp.text, col_name)
+                    if not part.empty:
+                        series_frames.append(part.set_index("Date"))
+            except Exception as exc:
+                logger.debug("Live macro FRED fetch failed for %s: %s", series_id, exc)
 
         if not series_frames:
             return pd.DataFrame()
@@ -2792,6 +2814,7 @@ class LakeClient:
         merged["Source"] = "FRED"
         with self._lock:
             self._live_macro_cache = merged.copy()
+            self._live_macro_cache_ts = time.monotonic()
         return merged
 
     def fx_rates(

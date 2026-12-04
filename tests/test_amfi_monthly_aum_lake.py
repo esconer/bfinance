@@ -14,6 +14,7 @@ from bfinance.lake.client import LakeClient
 
 
 def _write_pq(path: Path, df: pd.DataFrame) -> None:
+    pytest.importorskip("pyarrow")
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(path, index=False)
 
@@ -93,6 +94,7 @@ def test_local_parquet_read_date_and_category_filtering(tmp_path: Path) -> None:
 
 
 def test_duckdb_view_amfi_monthly_aum(tmp_path: Path) -> None:
+    pytest.importorskip("duckdb")
     _write_pq(tmp_path / "mutual_funds" / "amfi_monthly_aum.parquet", _sample_amfi_aum_df())
     lc = LakeClient(lake_dir=tmp_path, lake_url="")
 
@@ -107,7 +109,8 @@ def test_duckdb_view_amfi_monthly_aum(tmp_path: Path) -> None:
     assert res.iloc[0]["TotalNetFlow"] == pytest.approx(4951.0)
 
 
-def test_live_fallback_monthly_index_caching_and_reload(tmp_path: Path) -> None:
+def test_live_fallback_does_not_return_catalog_index_on_workbook_failure(tmp_path: Path) -> None:
+    """When workbook parsing fails, amfi_monthly_aum() returns empty AUM schema instead of catalog idx_df."""
     lc = LakeClient(lake_dir=tmp_path, lake_url="")
 
     idx_frame = pd.DataFrame(
@@ -127,27 +130,71 @@ def test_live_fallback_monthly_index_caching_and_reload(tmp_path: Path) -> None:
     mock_mf_instance = MagicMock()
     mock_mf_instance.monthly_index.return_value = idx_frame
     mock_mf_instance.latest_workbook_url.return_value = "https://portal.amfiindia.com/spages/am202608.xls"
-    # Simulate BIFF8 .xls unavailable so it falls back to monthly_index frame
     mock_mf_instance.monthly_report.side_effect = RuntimeError("BIFF8 .xls unavailable")
 
     with patch("bfinance.flows.MutualFundClient", return_value=mock_mf_instance) as mf_cls:
         df = lc.amfi_monthly_aum(start="2026-08-01", end="2026-08-31")
-        assert len(df) == 1
-        assert df.iloc[0]["Title"] == "August 2026"
-        assert df.attrs["bfinance_provenance"] == "bfinance_live_amfi_monthly_aum"
-        assert mf_cls.call_count == 1
-        assert mock_mf_instance.monthly_index.call_count == 1
-
-        # Second call hits in-memory cache with zero additional MutualFundClient calls
-        df2 = lc.amfi_monthly_aum(start="2026-07-01", end="2026-08-31")
-        assert len(df2) == 2
+        assert df.empty
+        assert "Title" not in df.columns
+        assert list(df.columns) == ["Date", "Category", "AUM_Cr", "NetFlow_Cr", "Folios"]
+        assert lc._live_amfi_aum_cache is None
         assert mf_cls.call_count == 1
 
-        # reload() clears the in-memory live cache
-        lc.reload()
-        df3 = lc.amfi_monthly_aum(start="2026-07-01")
+
+def test_live_fallback_workbook_caching_reload_and_ttl_expiry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lc = LakeClient(lake_dir=tmp_path, lake_url="")
+
+    idx_frame = pd.DataFrame(
+        {
+            "Title": ["August 2026"],
+            "FinancialYear": ["2026-27"],
+            "HasWorkbook": [True],
+            "ExcelUrl": ["https://portal.amfiindia.com/spages/am202608.json"],
+            "PdfUrl": [None],
+        },
+        index=pd.DatetimeIndex(["2026-08-01"], name="Month"),
+    )
+    report_frame = pd.DataFrame(
+        {
+            "Schemes": [32, 41],
+            "Folios": [15000000, 1200000],
+            "FundsMobilised": [5000.0, 9000.0],
+            "RepurchaseRedemption": [3000.0, 8500.0],
+            "NetFlow": [2000.0, 500.0],
+        },
+        index=pd.Index(["Large Cap Fund", "Liquid Fund"], name="Category"),
+    )
+    report_frame.attrs["bfinance_as_of"] = "2026-08-01"
+
+    mock_mf_instance = MagicMock()
+    mock_mf_instance.monthly_index.return_value = idx_frame
+    mock_mf_instance.latest_workbook_url.return_value = "https://portal.amfiindia.com/spages/am202608.json"
+    mock_mf_instance.monthly_report.return_value = report_frame
+
+    now = [1000.0]
+    monkeypatch.setattr("bfinance.lake.client.time.monotonic", lambda: now[0])
+
+    with patch("bfinance.flows.MutualFundClient", return_value=mock_mf_instance) as mf_cls:
+        df = lc.amfi_monthly_aum(start="2026-08-01", end="2026-08-31")
+        assert len(df) == 2
+        assert mf_cls.call_count == 1
+
+        # Second call within TTL hits in-memory cache
+        df2 = lc.amfi_monthly_aum(category="liquid")
+        assert len(df2) == 1
+        assert mf_cls.call_count == 1
+
+        # Expiry past TTL triggers fresh fetch
+        now[0] += lc._live_public_cache_ttl + 5.0
+        df3 = lc.amfi_monthly_aum(start="2026-08-01")
         assert len(df3) == 2
         assert mf_cls.call_count == 2
+
+        # reload() also clears the in-memory live cache immediately
+        lc.reload()
+        df4 = lc.amfi_monthly_aum(start="2026-08-01")
+        assert len(df4) == 2
+        assert mf_cls.call_count == 3
 
 
 def test_live_fallback_parsed_workbook_and_category_filter(tmp_path: Path) -> None:

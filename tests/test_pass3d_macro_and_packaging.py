@@ -6,6 +6,7 @@ import tomllib
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
@@ -64,10 +65,12 @@ def test_fx_rates_live_fallback_frankfurter_schema_filter_and_cache(tmp_path: Pa
         num = df[["USDINR", "EURINR", "GBPINR", "JPYINR"]].to_numpy(dtype=float)
         assert not np.isinf(num).any()
 
-        # Verify Google-Agent User-Agent and 15s timeout
+        # Verify standard bfinance User-Agent (never spoofed Google-Agent) and shared _http Timeout
         _, kwargs = client_cls.call_args
         assert kwargs["headers"]["User-Agent"] == _LIVE_PUBLIC_UA
-        assert kwargs["timeout"] == pytest.approx(15.0)
+        assert "bfinance/" in kwargs["headers"]["User-Agent"]
+        assert "Google-Agent" not in kwargs["headers"]["User-Agent"]
+        assert isinstance(kwargs["timeout"], httpx.Timeout)
         assert mock_client.get.call_count == 1
 
         # Second call within cached range must hit in-memory cache (no new HTTP)
@@ -156,6 +159,55 @@ def test_macro_rates_live_fallback_fred_schema_filter_and_cache(tmp_path: Path) 
         df2 = lc.macro_rates(start="2024-02-01")
         assert list(df2.index) == [pd.Timestamp("2024-02-01")]
         assert mock_client.get.call_count == 4
+
+
+def test_fx_and_macro_live_caches_expire_past_ttl_and_pace_hosts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lc = LakeClient(lake_dir=tmp_path, lake_url="")
+    now = [5000.0]
+    paced_urls: list[str] = []
+
+    monkeypatch.setattr("bfinance.lake.client.time.monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        "bfinance.utils.pacing.pace_host_sync",
+        lambda url, interval_ms: paced_urls.append(url),
+    )
+
+    fx_payload = {
+        "amount": 1.0,
+        "base": "EUR",
+        "rates": {"2026-01-02": {"INR": 90.0, "USD": 1.08, "GBP": 0.85, "JPY": 160.0}},
+    }
+    macro_csv = "observation_date,VAL\n2024-01-01,7.0\n"
+
+    def fake_get(url: str):
+        if "frankfurter.app" in url:
+            return _make_resp(200, json_data=fx_payload)
+        if "fred.stlouisfed.org" in url:
+            return _make_resp(200, text=macro_csv)
+        return _make_resp(404)
+
+    mock_client = MagicMock()
+    mock_client.get.side_effect = fake_get
+
+    with patch("bfinance.lake.client.httpx.Client", return_value=mock_client):
+        lc.fx_rates(start="2026-01-02")
+        lc.macro_rates(start="2024-01-01")
+        assert mock_client.get.call_count == 5  # 1 FX + 4 FRED
+        assert len(paced_urls) == 5
+
+        # Within TTL -> zero additional HTTP calls
+        lc.fx_rates(start="2026-01-02")
+        lc.macro_rates(start="2024-01-01")
+        assert mock_client.get.call_count == 5
+
+        # Past TTL -> fresh fetch for both FX and macro
+        now[0] += lc._live_public_cache_ttl + 10.0
+        lc.fx_rates(start="2026-01-02")
+        lc.macro_rates(start="2024-01-01")
+        assert mock_client.get.call_count == 10
+        assert len(paced_urls) == 10
 
 
 def test_fx_and_macro_rates_return_empty_cleanly_when_offline(tmp_path: Path) -> None:

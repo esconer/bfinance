@@ -200,6 +200,70 @@ def test_screener_provider_strips_nested_tooltips():
         assert "Share of operating profit" not in label
 
 
+def test_screener_parser_and_provider_strip_has_tooltip_and_block_tags_identically():
+    html = """
+    <html><body>
+    <section id="cash-flow">
+      <table class="data-table">
+        <thead>
+          <tr><th></th><th>Mar 2024</th><th>Mar 2025</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="text"><button class="button-plain">Cash from Operating Activity&nbsp;+</button></td>
+            <td>1,500</td><td>1,800</td>
+          </tr>
+          <tr>
+            <td class="text">Net Cash Flow</td>
+            <td>200</td><td>350</td>
+          </tr>
+          <tr>
+            <td class="text">Free Cash Flow</td>
+            <td>900</td><td>1,100</td>
+          </tr>
+          <tr>
+            <td class="text">
+              <span class="has-tooltip">CFO/OP<span class="tooltip">Hover explanation</span></span>
+            </td>
+            <td>88</td><td>94</td>
+          </tr>
+          <tr>
+            <td class="text">
+              Working Capital Days
+              <div class="sub">Days of operating cycle: calculated from receivables</div>
+              <small>footnote</small>
+              <p>Hover paragraph explanation longer than twenty chars</p>
+            </td>
+            <td>12</td><td>10</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+    </body></html>
+    """
+    profile = ScreenerHTMLParser().parse_full_profile("RELIANCE", 1, html)
+    assert "CFO/OP" in profile.cash_flow.rows
+    assert "Working Capital Days" in profile.cash_flow.rows
+    for label in profile.cash_flow.rows:
+        assert "Hover" not in label
+        assert "footnote" not in label
+        assert "operating cycle" not in label
+
+    req = StatementRequest(
+        symbol="RELIANCE",
+        kind=StatementKind.CASH_FLOW,
+        frequency=Frequency.ANNUAL,
+        basis=Basis.CONSOLIDATED,
+    )
+    res = parse_company_page(html, req)
+    assert "CFO/OP" in res.rows
+    assert "Working Capital Days" in res.rows
+    for label in res.rows:
+        assert "Hover" not in label
+        assert "footnote" not in label
+        assert "operating cycle" not in label
+
+
 # ---------------------------------------------------------------------------
 # 3. Bank P&L & Quarters signature aliases in statements/registry.py (HDFCBANK)
 # ---------------------------------------------------------------------------

@@ -23,6 +23,7 @@ from bfinance.lake.client import (
 
 
 def _write_pq(path: Path, df: pd.DataFrame) -> None:
+    pytest.importorskip("pyarrow")
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_parquet(path, index=False)
 
@@ -302,6 +303,35 @@ def test_remote_pack_history_split_adjusted_carry_and_seed_patch() -> None:
     assert abs(df_tr["Adj Close"].pct_change().iloc[-1]) < 0.01
 
 
+def test_remote_pack_history_nan_stock_splits_preserves_injected_split() -> None:
+    """NaN in remote pack Stock Splits must normalize to 0.0 so injected splits are not dropped."""
+    lc = LakeClient(lake_dir=None, lake_url="https://example.test/lake")
+    lc._remote_index["nse"] = {
+        "current_year": 2026,
+        "aliases": {"INFOSYSTCH": "INFY"},
+        "bse_to_symbol": {"500209": "INFY"},
+        "isin_to_symbol": {"INE009A01021": "INFY"},
+        "tickers": {
+            "INFY": {
+                "meta": {"symbol": "INFY", "bse_code": "500209", "isin": "INE009A01021"},
+                "hist": [0, 100],
+            }
+        },
+    }
+    raw_hist = pd.DataFrame(
+        [
+            {"Date": "2004-06-30", "Open": 5600.0, "High": 5600.0, "Low": 5600.0, "Close": 5600.0, "Adj Close": 5600.0, "Stock Splits": np.nan, "Volume": 1000},
+            {"Date": "2004-07-01", "Open": 1400.0, "High": 1400.0, "Low": 1400.0, "Close": 1400.0, "Adj Close": 1400.0, "Stock Splits": np.nan, "Volume": 4000},
+        ]
+    )
+    lc._fetch_pack_parquet = MagicMock(return_value=raw_hist.copy())  # type: ignore[method-assign]
+
+    df_sa = lc.history("INFY", start="2004-06-30", end="2004-07-01", mode="split_adjusted")
+    assert df_sa.loc[pd.Timestamp("2004-07-01"), "Stock Splits"] == pytest.approx(4.0)
+    assert df_sa.loc[pd.Timestamp("2004-06-30"), "Close"] == pytest.approx(1400.0)
+    assert df_sa.loc[pd.Timestamp("2004-07-01"), "Close"] == pytest.approx(1400.0)
+
+
 def test_remote_pack_history_bse_merges_nse_dossier_splits() -> None:
     lc = LakeClient(lake_dir=None, lake_url="https://example.test/lake")
     lc._remote_index["nse"] = {
@@ -404,6 +434,7 @@ def test_fx_macro_fpi_local_and_duckdb_views_and_rf_fallback(tmp_path: Path) -> 
     assert list(fpi.index) == [pd.Timestamp("2024-02-29")]
 
     # DuckDB views
+    pytest.importorskip("duckdb")
     assert len(lc.sql("SELECT * FROM fx_rates")) == 2
     assert len(lc.sql("SELECT * FROM macro_rates")) == 2
     assert len(lc.sql("SELECT * FROM fpi_monthly_flows")) == 2
@@ -517,6 +548,7 @@ def test_participant_oi_vol_numeric_coercion_and_duckdb_try_cast(tmp_path: Path)
     assert float(oi.iloc[1]["Future Index Long"]) == pytest.approx(2000.0)
 
     # DuckDB view must cast to DOUBLE and support SUM() without type mismatch error
+    pytest.importorskip("duckdb")
     sql_res = lc.sql('SELECT SUM("Future Index Long") AS total_long FROM participant_oi')
     assert float(sql_res.iloc[0]["total_long"]) == pytest.approx(3000.0)
     vol_res = lc.sql('SELECT SUM("Total Long Contracts") AS total_vol FROM participant_vol')
