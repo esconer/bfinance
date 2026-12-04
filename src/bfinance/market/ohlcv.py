@@ -385,14 +385,22 @@ def _incomplete_adjustment(symbol: str, extra: Optional[dict]) -> Optional[dict]
     """
     if not extra:
         return None
-    declined = int(extra.get("bfinance_actions_unconverted_rows") or 0)
-    if declined <= 0:
-        return None
+    if "bfinance_structural_action_rows" in extra:
+        structural = int(extra.get("bfinance_structural_action_rows") or 0)
+        if structural <= 0:
+            return None
+        declined = int(extra.get("bfinance_actions_unconverted_rows") or structural)
+    else:
+        declined = int(extra.get("bfinance_actions_unconverted_rows") or 0)
+        if declined <= 0:
+            return None
+        structural = declined
     counts = dict(extra.get("bfinance_actions_event_counts") or {})
     return {
         "reason": "unconverted_action_classes",
         "symbol": (symbol or "").upper() or None,
         "unconverted_rows": declined,
+        "structural_action_rows": structural,
         "action_counts": counts,
         # The feed collapses every declined class into one ``other`` bucket, so this is the only
         # class name available. Reported next to the count so a consumer can see it is a bucket and
@@ -417,9 +425,11 @@ def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
     if rule == "weekly":
         keys = df.index.normalize() - pd.to_timedelta(df.index.day_of_week, unit="D")
     else:
-        keys = df.index.normalize().to_period("M").to_timestamp()
-        if getattr(df.index, "tz", None) is not None:
-            keys = keys.tz_localize("Asia/Kolkata")
+        tz = getattr(df.index, "tz", None)
+        naive_idx = df.index.tz_localize(None) if tz is not None else df.index
+        keys = naive_idx.normalize().to_period("M").to_timestamp()
+        if tz is not None:
+            keys = keys.tz_localize(tz)
     agg = {}
     for col in df.columns:
         if col == "Open":
@@ -1907,7 +1917,11 @@ class OHLCVEngine:
         actions_extra: dict = {}
         splits_history = None
         dividends_history = None
-        is_index_frame = bool(price_record.get("is_index") or bars.attrs.get("bfinance_is_index"))
+        is_index_frame = bool(
+            price_record.get("is_index")
+            or bars.attrs.get("bfinance_is_index")
+            or (symbol or "").strip().startswith("^")
+        )
         if is_index_frame:
             df["Dividends"] = 0.0
             df["Stock Splits"] = 0.0
@@ -1929,9 +1943,21 @@ class OHLCVEngine:
             #
             # One request per symbol, and a range is always sent -- the per-symbol feed is capped
             # at 20 rows without one, which would silently truncate the dividend history.
+            actions_symbol = clean_symbol
+            try:
+                from bfinance.config import get_config
+
+                if get_config().policy != "live_only":
+                    from bfinance.lake.client import default_lake
+
+                    ident = default_lake().resolve(clean_symbol)
+                    if ident and getattr(ident, "symbol", None):
+                        actions_symbol = str(ident.symbol).strip().upper() or clean_symbol
+            except Exception:
+                pass
             try:
                 resolved = await CorporateActionsEngine.resolve_actions_async(
-                    clean_symbol,
+                    actions_symbol,
                     client=self.corporate_actions,
                     load_profile=self._load_profile,
                 )
@@ -2037,7 +2063,15 @@ class OHLCVEngine:
             adjust_corporate_actions=adjust_corporate_actions,
             actions_source=actions_source,
             actions_detail=actions_detail,
+            share_count_observable=actions_extra.get(
+                "bfinance_actions_share_count_observable", True
+            ),
         )
+        if is_index_frame:
+            factor_applied = False
+            applied_detail = (
+                "index series: as-traded index levels have no equity corporate actions"
+            )
         if unadjusted_detail:
             # GUARD 1 of 2. The frame below is returned as-traded, so nothing may claim a factor
             # was applied to it: this one stops the share-count scaling and the Volume restatement
@@ -2090,7 +2124,7 @@ class OHLCVEngine:
                 f"claim parity. The share-count factor WAS applied to O/H/L/C and Volume; it is "
                 f"just not the whole factor. {incomplete['detail']}"
             )
-        if adjust_corporate_actions and not synthetic and fetch_actions and not applied:
+        if adjust_corporate_actions and not synthetic and fetch_actions and not applied and not is_index_frame:
             # The one degradation that is not the caller's own choice. attrs carries the label for
             # whoever inspects the frame later; this is for whoever is watching the log now.
             # Once per frame, not per row, and non-fatal: a consumer that wants to fail hard reads
@@ -2268,13 +2302,27 @@ class OHLCVEngine:
         # bfinance_window_truncated / _detail rather than bfinance_bar_interval_mismatch: a
         # caller who branches on the bool must not have to know that "" and None are different
         # answers to "was it applied".
-        df.attrs[ADJUSTMENT_APPLIED_ATTR] = bool(scaled)
+        df.attrs[ADJUSTMENT_APPLIED_ATTR] = bool(
+            scaled
+            or (
+                not auto_adjust
+                and not synthetic
+                and adjust_corporate_actions
+                and fetch_actions
+                and actions_source == ACTIONS_SOURCE_SCREENER
+                and not unadjusted_detail
+            )
+        )
         df.attrs[ADJUSTMENT_APPLIED_DETAIL_ATTR] = unadjusted_detail
         # Which basis the rupee prices in this frame actually sit on. Set on every path, including
         # the empty one, because a frame with no bars is exactly the frame a consumer is most
         # likely to treat as "nothing to worry about".
-        df.attrs["price_basis"] = self._price_basis(
-            synthetic=synthetic, scaled=scaled, vendor_adjusted=vendor_adjusted
+        df.attrs["price_basis"] = (
+            PRICE_BASIS_AS_TRADED
+            if is_index_frame
+            else self._price_basis(
+                synthetic=synthetic, scaled=scaled, vendor_adjusted=vendor_adjusted
+            )
         )
         # What the bars actually are spaced at, which is NOT the interval that was
         # requested. Present on every frame, including the empty one (where it is None,
@@ -2824,6 +2872,7 @@ class OHLCVEngine:
         adjust_corporate_actions: bool,
         actions_source: Optional[str],
         actions_detail: str,
+        share_count_observable: bool = True,
     ) -> tuple:
         """Decide whether the factor is applied to the price columns, and say why either way.
 
@@ -2871,11 +2920,11 @@ class OHLCVEngine:
                 "as-traded bhavcopy prices: no corporate-action source could be resolved, so "
                 f"yfinance parity is NOT established. {actions_detail}"
             )
-        if actions_source == ACTIONS_SOURCE_SCREENER:
-            return True, (
-                "O/H/L/C back-adjusted by the labelled Screener.in fiscal-year-end approximation; "
-                "amounts track yfinance but ex-dates run ~4-5 months late, so this basis is "
-                "approximate. See bfinance_actions_source_detail"
+        if actions_source == ACTIONS_SOURCE_SCREENER or share_count_observable is False:
+            return False, (
+                "as-traded prices: the Screener.in fiscal-year-end approximation is share-count "
+                "blind (splits and bonuses are not observable from a P&L), so no share-count "
+                "factor was applied to O/H/L/C. See bfinance_actions_source_detail"
             )
         return True, (
             f"O/H/L/C back-adjusted by the cumulative share-count factor from {actions_source} "

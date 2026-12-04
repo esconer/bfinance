@@ -20,8 +20,9 @@ Removed in this working tree:
   reaches it is told the truth instead of being handed invented open interest. The deleted
   behaviour, and the measured reason, are recorded at
   :meth:`bfinance.market.derivatives.DerivativesEngine.generate_option_chain` itself and pinned
-  by name in ``tests/test_no_lying_docs.py``. ``Ticker.option_chain()`` returns an empty chain,
-  which is truthful: an unlisted option has no contracts.
+  by name in ``tests/test_no_lying_docs.py``. ``Ticker.option_chain()`` returns live NSE option
+  chains for F&O-listed underlyings (and an empty chain only when an underlying has no listed
+  options or no contracts are available).
 
 Not imported here, on purpose
 -----------------------------

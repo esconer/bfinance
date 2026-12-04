@@ -73,6 +73,7 @@ INFO_VALUE_UNITS: Dict[str, str] = {
     "fiftyTwoWeekHigh": "inr", "fiftyTwoWeekLow": "inr",
     "bookValue": "inr", "faceValue": "inr", "trailingEps": "inr", "forwardEps": "unknown",
     "marketCap": "inr", "marketCapInCr": "inr_cr",
+    "totalRevenue": "inr", "ebitda": "inr",
     "sharesOutstanding": "count", "impliedSharesOutstanding": "count",
     "floatShares": "count", "regularMarketVolume": "count", "volume": "count",
     # valuation multiples
@@ -305,7 +306,9 @@ class QuoteEngine:
 
         name_upper = (profile.name or "").upper()
         sym_upper = (symbol or "").upper()
-        if "REIT" in name_upper or "REIT" in sym_upper or "REAL ESTATE INVESTMENT TRUST" in name_upper:
+        if sym_upper.startswith("^"):
+            quote_type = "INDEX"
+        elif "REIT" in name_upper or "REIT" in sym_upper or "REAL ESTATE INVESTMENT TRUST" in name_upper:
             quote_type = "REIT"
         elif "INVIT" in name_upper or "INVIT" in sym_upper or "INFRASTRUCTURE INVESTMENT TRUST" in name_upper:
             quote_type = "INVIT"
@@ -384,11 +387,52 @@ class QuoteEngine:
         except Exception:
             _last_vol = None
 
+        # Total Revenue and EBITDA from latest annual/TTM P&L row (Crores -> INR Rupees).
+        _rev_cr = (
+            _row(profile.profit_loss, "Sales")
+            if _row(profile.profit_loss, "Sales") is not None
+            else (
+                _row(profile.profit_loss, "Revenue")
+                if _row(profile.profit_loss, "Revenue") is not None
+                else _row(profile.profit_loss, "Total Revenue")
+            )
+        )
+        _total_revenue = float(_rev_cr) * 1e7 if _rev_cr is not None else None
+
+        _ebitda_cr = (
+            _row(profile.profit_loss, "EBITDA")
+            if _row(profile.profit_loss, "EBITDA") is not None
+            else _row(profile.profit_loss, "Operating Profit")
+        )
+        _ebitda = float(_ebitda_cr) * 1e7 if _ebitda_cr is not None else None
+
+        # 52w high/low: prefer Screener top ratios, else derive from 1y history (e.g. ^NSEI indices).
+        _high_52w = r.high_52w
+        _low_52w = r.low_52w
+        if (_high_52w is None or _low_52w is None) and isinstance(history, pd.DataFrame) and len(history) > 0:
+            try:
+                if _high_52w is None:
+                    _hcol = "High" if "High" in history.columns else ("Close" if "Close" in history.columns else None)
+                    if _hcol is not None:
+                        _hv = pd.to_numeric(history[_hcol], errors="coerce").dropna()
+                        if not _hv.empty:
+                            _high_52w = float(_hv.max())
+                if _low_52w is None:
+                    _lcol = "Low" if "Low" in history.columns else ("Close" if "Close" in history.columns else None)
+                    if _lcol is not None:
+                        _lv = pd.to_numeric(history[_lcol], errors="coerce").dropna()
+                        if not _lv.empty:
+                            _low_52w = float(_lv.min())
+            except Exception:
+                pass
+
         _exch = resolve_exchange(symbol)
         _prev_close = previous_close_from_history(history) if history is not None else None
+        _raw_sym = (symbol or "").strip()
+        _yf_symbol = _raw_sym.upper() if _raw_sym.startswith("^") else format_yf_ticker(symbol)
 
         info: Dict[str, Any] = {
-            "symbol": format_yf_ticker(symbol),
+            "symbol": _yf_symbol,
             "shortName": profile.name,
             "longName": profile.name,
             "currency": "INR",
@@ -417,10 +461,12 @@ class QuoteEngine:
             "industry": _tax["industry"],
             "sectorKey": _tax["sectorKey"],
             "industryKey": _tax["industryKey"],
-            "fiftyTwoWeekHigh": r.high_52w,
-            "fiftyTwoWeekLow": r.low_52w,
+            "fiftyTwoWeekHigh": _high_52w,
+            "fiftyTwoWeekLow": _low_52w,
             "marketCap": mcap_inr,
             "marketCapInCr": r.market_cap,
+            "totalRevenue": _total_revenue,
+            "ebitda": _ebitda,
             "trailingPE": r.stock_pe,
             "forwardPE": None,  # No forward-EPS source in file
             "forwardEps": None,  # No forward-EPS source in file
@@ -515,7 +561,8 @@ def build_history_metadata(symbol: str, history: Any = None,
     hardcoded. Previous closes come from history or None — no price factors.
     """
     exch = resolve_exchange(symbol or "")
-    yf_sym = format_yf_ticker(symbol or "", exchange=exch)
+    raw_sym = (symbol or "").strip()
+    yf_sym = raw_sym.upper() if raw_sym.startswith("^") else format_yf_ticker(symbol or "", exchange=exch)
     closes = _close_list(history)
     last_close: Optional[float] = float(closes[-1]) if closes else None
     prev_close = previous_close_from_history(history) if history is not None else None

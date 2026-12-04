@@ -317,7 +317,7 @@ class CorporateActionsEngine:
                 ex_div = last.date()
         return {
             "Ex-Dividend Date": ex_div,
-            "Earnings Date": ["N/A"],
+            "Earnings Date": [],
             "Earnings High": None,
             "Earnings Low": None,
             "Earnings Average": None,
@@ -513,8 +513,20 @@ class CorporateActionsEngine:
                             split_vals = pd.to_numeric(act.get(_LAKE_CA_SPLIT, 1.0), errors="coerce").fillna(1.0)
                             div_records: Dict[Any, float] = {}
                             split_records: Dict[Any, float] = {}
+                            from bfinance.nse.corporate_actions import structural_action_kinds
+
+                            text_col = next(
+                                (c for c in ("Subject", "Purpose", "subject", "purpose", _LAKE_CA_TYPE) if c in act.columns),
+                                None,
+                            )
+                            text_vals = (
+                                act[text_col].fillna("").astype(str).tolist()
+                                if text_col is not None
+                                else [""] * len(act)
+                            )
                             unconverted = 0
-                            for dt_val, dv, sp in zip(act[_LAKE_CA_EXDATE], div_vals, split_vals):
+                            structural = 0
+                            for dt_val, dv, sp, raw_txt in zip(act[_LAKE_CA_EXDATE], div_vals, split_vals, text_vals):
                                 dv_f, sp_f = float(dv), float(sp)
                                 if dv_f > 0.0:
                                     div_records[dt_val] = div_records.get(dt_val, 0.0) + dv_f
@@ -523,6 +535,8 @@ class CorporateActionsEngine:
                                     split_records[dt_val] = sp_f if prev == 0.0 else prev * sp_f
                                 if dv_f <= 0.0 and sp_f == 1.0:
                                     unconverted += 1
+                                    if structural_action_kinds(raw_txt):
+                                        structural += 1
                             dividends = cls._tz_dated(div_records, "Dividends")
                             splits = cls._tz_dated(split_records, "Stock Splits")
                             if start is not None or end is not None:
@@ -534,6 +548,7 @@ class CorporateActionsEngine:
                                 detail=f"bfinance.lake corporate actions ({len(act)} event row(s))",
                                 extra={
                                     "bfinance_actions_unconverted_rows": unconverted,
+                                    "bfinance_structural_action_rows": structural,
                                     "bfinance_actions_dividend_basis": "unadjusted_rupees_at_ex_date",
                                 },
                             )
@@ -543,7 +558,10 @@ class CorporateActionsEngine:
                                 splits=pd.Series(dtype=float, name="Stock Splits"),
                                 source=ACTIONS_SOURCE_NSE,
                                 detail="bfinance.lake local corporate actions archive: 0 actions on record",
-                                extra={"bfinance_actions_unconverted_rows": 0},
+                                extra={
+                                    "bfinance_actions_unconverted_rows": 0,
+                                    "bfinance_structural_action_rows": 0,
+                                },
                             )
                         if policy == "lake_only":
                             return ResolvedActions(
@@ -601,6 +619,9 @@ class CorporateActionsEngine:
                         # it declined.
                         "bfinance_actions_unconverted_rows": int(
                             actions.attrs.get("bfinance_unconverted_action_rows", 0) or 0
+                        ),
+                        "bfinance_structural_action_rows": int(
+                            actions.attrs.get("bfinance_structural_action_rows", 0) or 0
                         ),
                         "bfinance_actions_dividend_basis": actions.attrs.get(
                             "bfinance_dividend_basis"

@@ -75,11 +75,11 @@ def test_monthly_index_requires_url():
     client = flows.MutualFundClient(transport=transport)
 
     with pytest.raises(ValueError, match="url is required"):
-        client.monthly_index()
+        client.monthly_index(url="   ")
 
     assert calls == []
-    with pytest.raises(ValueError, match="RSC"):
-        client.monthly_index()
+    client.monthly_index()
+    assert calls == [flows.AMFI_MONTHLY_INDEX_URL]
 
 
 def test_monthly_index_uses_supplied_url_verbatim():

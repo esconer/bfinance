@@ -396,18 +396,6 @@ async def test_no_source_at_all_reports_no_source_rather_than_a_blind_one(monkey
     assert "bfinance_actions_share_count_observable" not in resolved.extra
 
 
-@pytest.mark.xfail(
-    reason=(
-        "needs market/ohlcv.py, owned by another agent. The screener fallback names a real source "
-        "and cannot supply a share-count factor, so _resolve_adjustment returns applied=True and "
-        "price_basis reports 'as_traded_share_count_adjusted' for a frame whose O/H/L/C were never "
-        "rescaled (factor exactly 1.0). Fix: have _resolve_adjustment consult "
-        "extra['bfinance_actions_share_count_observable'] and return applied=False with a reason "
-        "naming the blindness, so bfinance_corporate_actions_applied is False and "
-        "bfinance_adj_close_source / price_basis stop claiming a share-count factor."
-    ),
-    strict=False,
-)
 async def test_the_screener_frame_does_not_claim_a_share_count_adjustment_it_never_made(
     monkeypatch,
 ):

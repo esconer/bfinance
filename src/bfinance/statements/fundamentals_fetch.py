@@ -297,6 +297,7 @@ async def _get(
     max_retries: int = 3,
     min_request_interval_ms: float = MIN_REQUEST_INTERVAL_MS,
     referer: Optional[str] = None,
+    accept_json: bool = False,
 ) -> httpx.Response:
     """One GET with pacing and retries. The single place this module opens a socket.
 
@@ -317,6 +318,11 @@ async def _get(
     the vendor requires it, rather than sent on every request and looking like a spoof.
     """
     headers = _headers()
+    if accept_json:
+        # The JSON route is a Django REST Framework view: sending ``Accept: text/html,...``
+        # causes DRF content negotiation to render its ~1.95 MB HTML browsable API instead of JSON.
+        headers["Accept"] = "application/json, text/javascript, */*; q=0.01"
+        headers["X-Requested-With"] = "XMLHttpRequest"
     if referer:
         headers["Referer"] = referer
     saw_429 = False
@@ -603,6 +609,7 @@ async def fetch_fundamentals_json(
             max_retries=max_retries,
             min_request_interval_ms=min_request_interval_ms,
             referer=referer,
+            accept_json=True,
         )
         if not response.content:
             raise FundamentalsFetchError(

@@ -401,6 +401,7 @@ from .errors import (
     TrendlyneRateLimitedError,
     TrendlyneRobotsDisallowedError,
     TrendlyneSchemaError,
+    TrendlyneTokenError,
     TrendlyneServerError,
     TrendlyneSymbolNotFoundError,
     TrendlyneTableNotFoundError,
@@ -472,6 +473,7 @@ __all__ = [
     "parse_envelope",
     "parse_event_tables",
     "parse_latest_news",
+    "parse_eod_close",
     "parse_ohlc",
     "parse_returns_comparison",
     "parse_sitemap",
@@ -523,6 +525,9 @@ def _normalise_symbol_query(value: str) -> str:
 
 
 _SYMBOL_SEARCH_PATH = "/member/api/ac_snames/?term={query}"
+# Public close-only EOD fallback route discovered on /equity/stock-charts-graphs/ when
+# trendlyne migrated /equity/{id}/{symbol}/{slug}/ to Next.js and removed data-eodurl.
+_STOCK_EOD_PATH = "/equity/getStockEoD/{stock_id}/"
 
 #: The same autocomplete, told to return everything. 22 fields instead of 4 -- it carries ``label``,
 #: ``category``, ``pageType``, ``defaultExchange`` and a live price, which is why it can say what an
@@ -1383,6 +1388,119 @@ def _listing_cutoff(listing_date: Any) -> Optional[pd.Timestamp]:
     return stamp.normalize()
 
 
+def parse_eod_close(
+    payload: Any,
+    symbol: str,
+    *,
+    source_url: Optional[str] = None,
+    retrieved_at: Optional[datetime] = None,
+    stock_id: Optional[int] = None,
+    listing_date: Any = None,
+) -> pd.DataFrame:
+    """Parse ``/equity/getStockEoD/{stock_id}/`` into a close-only OHLCV-shaped frame.
+
+    Trendlyne migrated ``/equity/{stock_id}/{symbol}/{slug}/`` to Next.js and removed the legacy
+    ``data-eodurl`` (``/mapp/v1/stock/web/ohlc/{stock_id}/{token}/``) attribute. The public
+    ``/equity/getStockEoD/{stock_id}/`` endpoint (linked via ``data-priceurl`` on
+    ``/equity/stock-charts-graphs/...``) returns daily split/bonus-adjusted Close prices with no
+    Open, High, Low, or Volume.
+
+    Honoring the never-fabricate contract: ``Open``, ``High``, ``Low``, and ``Volume`` are filled
+    with ``NaN`` (never copied from ``Close`` and never zero-filled), ``bfinance_synthetic_ohlc``
+    is ``False``, and ``bfinance_trendlyne_close_only`` is ``True``.
+    """
+    if not isinstance(payload, Mapping):
+        raise TrendlyneSchemaError(
+            f"the getStockEoD payload for {symbol} is {type(payload).__name__}, expected an object."
+        )
+    err = payload.get("error")
+    if isinstance(err, str) and err.strip():
+        raise TrendlyneSchemaError(
+            f"the getStockEoD payload for {symbol} reported an error: {err!r}."
+        )
+    raw_dates = payload.get("dates")
+    raw_values = payload.get("values")
+    if not isinstance(raw_dates, list) or not isinstance(raw_values, list):
+        raise TrendlyneSchemaError(
+            f"the getStockEoD payload for {symbol} is missing 'dates'/'values' lists "
+            f"(keys: {sorted(payload)[:12]})."
+        )
+    if not raw_dates or len(raw_dates) != len(raw_values):
+        raise TrendlyneSchemaError(
+            f"the getStockEoD payload for {symbol} has unusable lengths "
+            f"(dates={len(raw_dates)}, values={len(raw_values)})."
+        )
+
+    index = pd.to_datetime([str(d)[:10] for d in raw_dates], format="%Y-%m-%d", errors="coerce")
+    if index.isna().any():
+        first_bad = next(d for d, bad in zip(raw_dates, index.isna()) if bad)
+        raise TrendlyneSchemaError(
+            f"the getStockEoD payload for {symbol} has unparseable date {first_bad!r}."
+        )
+    close = np.asarray(pd.to_numeric(raw_values, errors="coerce"), dtype=float)
+    if bool(pd.isna(close).all()):
+        raise TrendlyneSchemaError(
+            f"the getStockEoD payload for {symbol} has no numeric close values."
+        )
+
+    n = len(close)
+    nan_col = np.full(n, np.nan, dtype=float)
+    frame = pd.DataFrame(
+        {
+            "Open": nan_col.copy(),
+            "High": nan_col.copy(),
+            "Low": nan_col.copy(),
+            "Close": close,
+            "Volume": nan_col.copy(),
+        },
+        index=pd.DatetimeIndex(index, name="Date"),
+    )
+    frame = frame.sort_index()
+    duplicated = int(frame.index.duplicated().sum())
+    if duplicated:
+        frame = frame[~frame.index.duplicated(keep="last")]
+
+    rows_before_listing = -1
+    volume_before_listing = -1
+    if listing_date is not None:
+        listing_ts = pd.Timestamp(listing_date).normalize()
+        before = frame.index < listing_ts
+        rows_before_listing = int(before.sum())
+        volume_before_listing = 0
+
+    first_date = frame.index[0].date().isoformat()
+    last_date = frame.index[-1].date().isoformat()
+    missing_close = int(pd.isna(frame["Close"]).sum())
+    when = retrieved_at or datetime.now(timezone.utc)
+    frame.attrs.update(
+        {
+            "bfinance_provenance": PROVENANCE,
+            "bfinance_symbol": symbol,
+            "bfinance_stock_id": stock_id,
+            "bfinance_trendlyne_price_basis": PRICE_BASIS,
+            "bfinance_trendlyne_demerger_applied": False,
+            "bfinance_synthetic_ohlc": False,
+            "bfinance_trendlyne_close_only": True,
+            "bfinance_trendlyne_ohlc_fallback": "getStockEoD",
+            "bfinance_trendlyne_source": redact(source_url) if source_url else None,
+            "bfinance_trendlyne_retrieved_at": when.isoformat(),
+            "bfinance_trendlyne_window": (first_date, last_date),
+            "bfinance_trendlyne_rows": int(len(frame)),
+            "bfinance_trendlyne_missing_close_rows": missing_close,
+            "bfinance_trendlyne_duplicate_dates_dropped": duplicated,
+            ROWS_BEFORE_LISTING_ATTR: rows_before_listing,
+            VOLUME_BEFORE_LISTING_ATTR: volume_before_listing,
+            "bfinance_trendlyne_note": (
+                f"Daily close-only EOD series from trendlyne /equity/getStockEoD/ "
+                f"({len(frame)} sessions, {first_date}..{last_date}): trendlyne removed "
+                f"data-eodurl (/mapp/v1/stock/web/ohlc/) from its Next.js equity page. "
+                f"Open, High, Low, and Volume are NaN and never fabricated."
+            ),
+        }
+    )
+    return frame
+
+
 def parse_ohlc(
     payload: Any,
     symbol: str,
@@ -1882,13 +2000,22 @@ def parse_swot_tables(html: str, *, symbol: str = "", source_url: Optional[str] 
     """
     soup = BeautifulSoup(html or "", "lxml")
     outermost = [tag for tag in soup.find_all("table") if tag.find_parent("table") is None]
-    frames = find_tables(html or "")
 
     results: Dict[str, pd.DataFrame] = {}
-    for frame in frames:
-        index = frame.attrs.get("bfinance_trendlyne_table_index")
-        tag = outermost[index] if isinstance(index, int) and index < len(outermost) else None
-        pane = tag.find_parent("div", class_="tab-pane") if tag is not None else None
+    for index, tag in enumerate(outermost):
+        if tag.find(["th", "td"]) is None:
+            # Live Trendlyne SWOT pages render an empty ``<tbody></tbody>`` when a category has
+            # zero items (e.g. RELIANCE ``tag_threats``). ``pd.read_html`` raises ValueError on an
+            # empty table, so represent it truthfully as a 0-row frame under its pane id.
+            frame = pd.DataFrame()
+            frame.attrs["bfinance_provenance"] = PROVENANCE
+            frame.attrs["bfinance_trendlyne_table_index"] = index
+            frame.attrs["bfinance_trendlyne_table_header"] = []
+        else:
+            parsed = find_tables(str(tag))
+            frame = parsed[0]
+            frame.attrs["bfinance_trendlyne_table_index"] = index
+        pane = tag.find_parent("div", class_="tab-pane")
         key = (pane.get("id") if pane is not None else "") or f"table_{index}"
         if key in results:
             key = f"{key}_{index}"
@@ -4275,7 +4402,27 @@ class TrendlyneClient:
         """
         record = await self.resolve_any_async(symbol)
         retrieved_at = datetime.now(timezone.utc)
-        token, classification = await self.ohlc_token_async(record.symbol)
+        try:
+            token, classification = await self.ohlc_token_async(record.symbol)
+        except TrendlyneTokenError as token_err:
+            # Trendlyne migrated /equity/{id}/{symbol}/{slug}/ to Next.js and removed data-eodurl.
+            # Fall back to the public close-only /equity/getStockEoD/{stock_id}/ route; if that
+            # route is unavailable (e.g. offline tests with no fallback stub), re-raise token_err.
+            eod_path = _STOCK_EOD_PATH.format(stock_id=record.stock_id)
+            try:
+                eod_payload = await self._get_json(eod_path, referer=record.page_url)
+            except TrendlyneError:
+                raise token_err from None
+            frame = parse_eod_close(
+                eod_payload,
+                record.symbol,
+                source_url=self._absolute(eod_path),
+                retrieved_at=retrieved_at,
+                stock_id=record.stock_id,
+                listing_date=listing_date,
+            )
+            frame.attrs.update(self._resolution_and_classification_attrs({}))
+            return frame
         path = build_path("ohlc", record, token=token)
         payload = await self._get_json(path, referer=record.page_url)
         extra = self._resolution_and_classification_attrs(classification)

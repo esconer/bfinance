@@ -17,6 +17,27 @@ logger = logging.getLogger("bfinance")
 #: Every screener.in company page carries its numeric id in ``data-company-id``. This is how a
 #: symbol is resolved without touching the search route.
 _COMPANY_ID_RE = re.compile(r'data-company-id="(\d+)"')
+_WAREHOUSE_ID_RE = re.compile(r'data-warehouse-id="(\d+)"')
+_PEERS_SECTION_RE = re.compile(
+    r'<section[^>]*\bid=["\']peers["\'][^>]*>(.*?)</section>',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def extract_warehouse_id(html: str) -> Optional[int]:
+    """Read the numeric warehouse id off a screener.in company page, or ``None`` if absent."""
+    if not html:
+        return None
+    m = _WAREHOUSE_ID_RE.search(html)
+    return int(m.group(1)) if m else None
+
+
+def _has_embedded_peers_table(html: str) -> bool:
+    """Return True when the main company page already embeds a peers table in ``section#peers``."""
+    if not html:
+        return False
+    m = _PEERS_SECTION_RE.search(html)
+    return bool(m and "<table" in m.group(1).lower())
 
 
 def extract_company_id(html: str) -> Optional[int]:
@@ -548,9 +569,13 @@ class ScreenerClient:
                 ttl_hours=self.ttl_hours("company_id"),
             )
 
-        # 3. Fetch Dynamic Peers HTML if company ID is available
+        # 3. Fetch Dynamic Peers HTML only when the main page does not already embed
+        #    the peers table in ``section#peers`` (Screener.in now server-renders the initial
+        #    peer comparison table inside ``#peers-table-placeholder`` and rejects GET on
+        #    ``/api/company/{id}/peers/`` with HTTP 405). Older/stubbed pages without an
+        #    embedded table still fall back to the legacy GET route for backward compatibility.
         peers_html = None
-        if comp_id:
+        if comp_id and not _has_embedded_peers_table(main_html):
             try:
                 peers_resp = await self._send_with_retry(f"{self.BASE_URL}/api/company/{comp_id}/peers/")
                 if peers_resp.status_code == 200:

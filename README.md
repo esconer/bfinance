@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue?style=flat-square" alt="Python Versions">
   <img src="https://img.shields.io/badge/yfinance%20API-1.7.0%20Subset-green?style=flat-square" alt="yfinance 1.7.0 API subset">
   <img src="https://img.shields.io/badge/Coverage-NSE%20%26%20BSE-orange?style=flat-square" alt="NSE and BSE">
-  <img src="https://img.shields.io/badge/Tests-54%2F54%20Passing-brightgreen?style=flat-square" alt="Tests Passing">
+  <img src="https://img.shields.io/badge/Tests-v3%20Offline%20%2B%20Live%20Suite-brightgreen?style=flat-square" alt="v3 Test Suite">
   <img src="https://img.shields.io/badge/License-MIT-purple?style=flat-square" alt="MIT License">
 </p>
 
@@ -273,6 +273,29 @@ measurements behind every claim here.
 
 ---
 
+### 8. v3 Data Lake, Indices, Mutual Funds, FX & Macro APIs
+Query the `bfinance` v3 Lake (local Parquet or remote packs) with automatic live public fallback for FX and Indian macro rates:
+
+```python
+import bfinance as bf
+
+# Check local/remote lake freshness and readiness
+print(bf.lake_health())
+
+# Multi-ticker adjusted price panel
+prices = bf.panel(["RELIANCE", "TCS", "INFY"], start="2024-01-01")
+
+# NSE index history (OHLC, TRI, P/E) and AMFI mutual fund NAVs
+nifty = bf.index_history("NIFTY 50", start="2024-01-01")
+mf_nav = bf.mutual_fund("119551", start="2024-01-01")
+
+# Daily INR FX cross-rates (USDINR, EURINR, GBPINR, JPYINR) & Indian macro rates
+fx = bf.fx_rates(start="2026-01-01")
+macro = bf.macro_rates(start="2024-01-01")
+```
+
+---
+
 ## 🤖 Native AI / LLM Data Feed Engine
 
 Feed 100% of corporate data directly to AI agents (Gemini, Claude, GPT, DeepSeek, LangChain, LlamaIndex, CrewAI):
@@ -312,7 +335,7 @@ result = BFinanceAITools.execute_tool(
 
 `bfinance` is engineered for production environments where reliability and uptime are paramount:
 
-1. **Persistent SQLite Caching (`~/.cache/bfinance/cache.db`)**:
+1. **Persistent SQLite Caching (`~/.bfinance/cache.db`)**:
    - Fundamentals cached for **24 hours**, search queries for **7 days**, chart timeseries for **6 hours**.
    - **99% of requests resolve in < 1ms from disk cache** without touching remote servers.
 2. **Adaptive Request Pacing & Jitter**:
@@ -337,11 +360,14 @@ result = BFinanceAITools.execute_tool(
 
 ## 🧪 Test Suite
 
-`bfinance` maintains an exhaustive test suite with **54/54 tests passing**:
+`bfinance` v3 maintains an offline and live test suite across 120+ test modules covering lake parity, `yfinance` compatibility, Ind AS financials, macro/FX, and public surface contracts:
 
 ```bash
-# Run full test suite with uv
-uv run pytest
+# Run offline test suite
+pytest -m "not live"
+
+# Run live network probes
+pytest -m live
 ```
 
 ---

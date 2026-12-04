@@ -142,10 +142,12 @@ from .errors import (
 __all__ = [
     "BASE_URL",
     "DEFAULT_MIN_REQUEST_INTERVAL_MS",
+    "EXPIRY_DATES_PATH",
     "OPTION_CHAIN_PATH",
     "SMART_OPTIONS_FLAG",
     "OptionChainResult",
     "SmartOptionsClient",
+    "parse_expiry_dates",
     "parse_option_chain",
     "validate_expiry",
 ]
@@ -157,6 +159,7 @@ logger = logging.getLogger("bfinance")
 #: query. ``tableHeaders``/``tableData`` were confirmed on this exact path on 2026-10-10.
 BASE_URL = "https://smartoptions.trendlyne.com"
 OPTION_CHAIN_PATH = "/phoenix/api/fno/option/chain/"
+EXPIRY_DATES_PATH = "/phoenix/api/fno/get-expiry-dates/"
 
 #: The opt-in that permits a request to this host. ``False`` — off — is the default, and the only
 #: way to turn it on is to name it in the constructor or in the call. See the module docstring for
@@ -454,6 +457,63 @@ def _long_rows(
     melted = pd.concat(frames, ignore_index=True)
     melted.insert(0, "symbol", symbol)
     return melted[["symbol", "side", *names]]
+
+
+def parse_expiry_dates(
+    payload: Any, *, mtype: str = "options"
+) -> Dict[str, Any]:
+    """Parse ``/phoenix/api/fno/get-expiry-dates/`` into validated ISO expiry dates.
+
+    Pure: no I/O. Unwraps the standard Trendlyne envelope (``head.status == "0"``), validates
+    each entry of ``body.expiryDates`` as ``YYYY-MM-DD``, and preserves ``default_expiry_date``
+    and ``exchange`` when present.
+
+    Returns:
+        ``{"expiry_dates": [...], "default_expiry_date": str, "exchange": Optional[str]}``.
+
+    Raises:
+        TrendlyneNotAuthorizedError: ``head.status`` is not ``"0"``.
+        TrendlyneSchemaError: ``body.expiryDates`` is missing, not a list, or carries no valid
+            ISO ``YYYY-MM-DD`` dates.
+    """
+    context = f"the SmartOptions expiry-dates payload (mtype={mtype!r})"
+    body = parse_envelope(payload, context=context)
+    raw_dates = body.get("expiryDates")
+    if not isinstance(raw_dates, list):
+        raise TrendlyneSchemaError(
+            f"{context}: body.expiryDates is {type(raw_dates).__name__}, expected a list of "
+            f"ISO YYYY-MM-DD dates. Body keys: {sorted(body)[:12]}."
+        )
+    expiry_dates: List[str] = []
+    for raw in raw_dates:
+        if not isinstance(raw, str):
+            continue
+        try:
+            expiry_dates.append(validate_expiry(raw))
+        except ValueError:
+            continue
+    if not expiry_dates:
+        raise TrendlyneSchemaError(
+            f"{context}: body.expiryDates carried no valid ISO YYYY-MM-DD dates "
+            f"(raw={raw_dates[:5]!r})."
+        )
+    raw_default = body.get("default_expiry_date")
+    default_expiry: Optional[str] = None
+    if isinstance(raw_default, str) and raw_default.strip():
+        try:
+            default_expiry = validate_expiry(raw_default)
+        except ValueError:
+            default_expiry = None
+    if default_expiry is None:
+        default_expiry = expiry_dates[0]
+    exchange = body.get("exchange")
+    if not isinstance(exchange, str) or not exchange:
+        exchange = None
+    return {
+        "expiry_dates": expiry_dates,
+        "default_expiry_date": default_expiry,
+        "exchange": exchange,
+    }
 
 
 def parse_option_chain(
@@ -849,10 +909,97 @@ class SmartOptionsClient:
             f"{last_error}"
         ) from last_error
 
+    async def _fetch_expiry_info_async(
+        self,
+        symbol: Optional[str] = None,
+        *,
+        mtype: str = "options",
+        allow_smart_options: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """Fetch and parse ``/phoenix/api/fno/get-expiry-dates/``."""
+        self._require_smart_options(allow_smart_options)
+        params: Dict[str, str] = {"mtype": str(mtype or "options").strip().lower()}
+        if symbol is not None:
+            ticker = normalize_symbol(symbol)
+            if ticker:
+                params["stockCode"] = ticker
+        query = urlencode(params)
+        response = await self._send(f"{EXPIRY_DATES_PATH}?{query}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise TrendlyneSchemaError(
+                f"smartoptions returned a non-JSON body (HTTP {response.status_code}) for "
+                f"expiry dates ({query}). Content-Type: "
+                f"{response.headers.get('Content-Type', '<none>')!r}. First 160 chars: "
+                f"{response.text[:160]!r}."
+            ) from exc
+        return parse_expiry_dates(payload, mtype=params["mtype"])
+
+    async def expiry_dates_async(
+        self,
+        symbol: Optional[str] = None,
+        *,
+        mtype: str = "options",
+        allow_smart_options: Optional[bool] = None,
+    ) -> List[str]:
+        """Return available ISO ``YYYY-MM-DD`` expiry dates from SmartOptions."""
+        info = await self._fetch_expiry_info_async(
+            symbol, mtype=mtype, allow_smart_options=allow_smart_options
+        )
+        return list(info["expiry_dates"])
+
+    def expiry_dates(
+        self,
+        symbol: Optional[str] = None,
+        *,
+        mtype: str = "options",
+        allow_smart_options: Optional[bool] = None,
+    ) -> List[str]:
+        """Sync variant of :meth:`expiry_dates_async`."""
+        return run_async(
+            self.expiry_dates_async(
+                symbol, mtype=mtype, allow_smart_options=allow_smart_options
+            )
+        )
+
+    async def default_expiry_async(
+        self,
+        symbol: Optional[str] = None,
+        *,
+        mtype: str = "options",
+        allow_smart_options: Optional[bool] = None,
+    ) -> str:
+        """Return SmartOptions' active ``default_expiry_date`` (ISO ``YYYY-MM-DD``).
+
+        NSE moved NIFTY weekly expiry from Thursday to Tuesday in Sep 2025, and monthly expiry
+        to the last Tuesday of the month. Querying SmartOptions' live ``default_expiry_date``
+        avoids hardcoded weekday assumptions and returns a populated monthly expiry for both
+        index options (e.g. ``NIFTY``) and single-stock options (e.g. ``RELIANCE``).
+        """
+        info = await self._fetch_expiry_info_async(
+            symbol, mtype=mtype, allow_smart_options=allow_smart_options
+        )
+        return str(info["default_expiry_date"])
+
+    def default_expiry(
+        self,
+        symbol: Optional[str] = None,
+        *,
+        mtype: str = "options",
+        allow_smart_options: Optional[bool] = None,
+    ) -> str:
+        """Sync variant of :meth:`default_expiry_async`."""
+        return run_async(
+            self.default_expiry_async(
+                symbol, mtype=mtype, allow_smart_options=allow_smart_options
+            )
+        )
+
     async def option_chain_async(
         self,
         symbol: str,
-        expiry: str,
+        expiry: Optional[str] = None,
         *,
         allow_smart_options: Optional[bool] = None,
     ) -> OptionChainResult:
@@ -886,10 +1033,15 @@ class SmartOptionsClient:
                 requires.
         """
         self._require_smart_options(allow_smart_options)
-        clean_expiry = validate_expiry(expiry)
         ticker = normalize_symbol(symbol)
         if not ticker:
             raise ValueError(f"symbol={symbol!r} normalises to an empty string.")
+        if expiry is None:
+            clean_expiry = validate_expiry(
+                await self.default_expiry_async(ticker, allow_smart_options=True)
+            )
+        else:
+            clean_expiry = validate_expiry(expiry)
 
         query = urlencode({"stockCode": ticker, "expDate": clean_expiry})
         response = await self._send(f"{OPTION_CHAIN_PATH}?{query}")
@@ -909,7 +1061,7 @@ class SmartOptionsClient:
     def option_chain(
         self,
         symbol: str,
-        expiry: str,
+        expiry: Optional[str] = None,
         *,
         allow_smart_options: Optional[bool] = None,
     ) -> OptionChainResult:

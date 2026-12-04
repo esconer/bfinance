@@ -1556,6 +1556,48 @@ AMFI_STABLE_ANCHORS: Tuple[str, ...] = ("Grand Total", "Total A-Open ended Schem
 
 AMFI_BASE_URL = "https://portal.amfiindia.com/spages"
 
+#: Live AMFI monthly-report index page (Next.js App Router page carrying the
+#: ``monthlyData`` array inside its RSC flight payload).
+AMFI_MONTHLY_INDEX_URL = "https://www.amfiindia.com/research-information/amfi-monthly"
+
+_NEXT_F_PUSH_RE = re.compile(
+    r'self\.__next_f\.push\(\s*\[\s*1\s*,\s*"((?:[^"\\]|\\.)*)"\s*\]\s*\)'
+)
+
+
+def _extract_amfi_monthly_data_from_rsc(text: str) -> Optional[List[Any]]:
+    """Extract the ``monthlyData`` list from AMFI's Next.js HTML or raw RSC flight payload.
+
+    Returns ``None`` when no valid ``monthlyData`` array is found.
+    """
+    if not text or "monthlyData" not in text:
+        return None
+
+    candidates: List[str] = []
+    for raw_chunk in _NEXT_F_PUSH_RE.findall(text):
+        if "monthlyData" in raw_chunk:
+            try:
+                candidates.append(json.loads('"' + raw_chunk + '"'))
+            except json.JSONDecodeError:
+                continue
+    candidates.append(text)
+
+    decoder = json.JSONDecoder()
+    for src in candidates:
+        idx = src.find('"monthlyData"')
+        if idx == -1:
+            continue
+        arr_start = src.find("[", idx)
+        if arr_start == -1:
+            continue
+        try:
+            data, _ = decoder.raw_decode(src, arr_start)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, list) and data:
+            return data
+    return None
+
 #: Canonical output of :func:`parse_amfi_monthly_report`. ``Net`` is the publisher's own
 #: ``Net Inflow (+ve)/Outflow (-ve)`` figure in INR crore.
 AMFI_REPORT_COLUMNS: Tuple[str, ...] = (
@@ -1602,10 +1644,14 @@ def parse_amfi_monthly_index(
         try:
             parsed = json.loads(payload)
         except json.JSONDecodeError as exc:
-            raise ParsingError(
-                f"AMFI monthly index{(' from ' + source_url) if source_url else ''} is not JSON "
-                f"({exc}). The payload is a Next.js RSC flight, not a clean JSON endpoint."
-            ) from exc
+            extracted = _extract_amfi_monthly_data_from_rsc(payload)
+            if extracted is not None:
+                parsed = extracted
+            else:
+                raise ParsingError(
+                    f"AMFI monthly index{(' from ' + source_url) if source_url else ''} is not JSON "
+                    f"and contains no Next.js RSC monthlyData payload ({exc})."
+                ) from exc
         if isinstance(parsed, dict):
             for key in ("monthlyData", "data", "Pages"):
                 if key in parsed:
@@ -1964,19 +2010,29 @@ class MutualFundClient:
     def monthly_index(self, *, url: str = "") -> pd.DataFrame:
         """The monthly-report index: which months exist, and which carry numbers.
 
+        When ``url`` is omitted, fetches AMFI's live monthly page
+        (:data:`AMFI_MONTHLY_INDEX_URL`) and extracts the embedded Next.js RSC
+        ``monthlyData`` index automatically. When ``url`` is supplied, fetches
+        that URL directly (JSON, raw RSC flight, or HTML).
+
         Returns a frame from :func:`parse_amfi_monthly_index` carrying ``bfinance_cache``
         and, for a freshly fetched payload, ``bfinance_fetched_utc``.
         """
-        if not url:
-            raise ValueError(
-                "url is required: AMFI's monthly index is served inside a Next.js RSC route, "
-                "not a static JSON endpoint under portal.amfiindia.com/spages."
-            )
-        target = url
+        if url and not url.strip():
+            raise ValueError("url is required (got blank whitespace)")
+        target = url.strip() or AMFI_MONTHLY_INDEX_URL
         content, freshness = self._fetch_cached(target, "amfi_monthly_index")
         frame = parse_amfi_monthly_index(content, source_url=target)
         frame.attrs.update(freshness)
         return frame
+
+    def latest_workbook_url(self, *, url: str = "") -> Optional[str]:
+        """Return the ``ExcelUrl`` of the most recent month that has a numeric workbook."""
+        index = self.monthly_index(url=url)
+        with_wb = index[index["HasWorkbook"] & index["ExcelUrl"].notna()]
+        if with_wb.empty:
+            return None
+        return str(with_wb.iloc[-1]["ExcelUrl"])
 
     def monthly_report(
         self,

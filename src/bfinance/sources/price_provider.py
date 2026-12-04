@@ -175,6 +175,9 @@ STOCK_PAGE_PATH = "/equity/{stock_id}/{symbol}/{slug}/"
 
 #: The daily EOD JSON. Per-symbol token required; see the module docstring's status matrix.
 OHLC_PATH = "/mapp/v1/stock/web/ohlc/{stock_id}/{token}/"
+#: Public close-only EOD fallback route used when trendlyne removes data-eodurl from the
+#: equity page (Next.js migration). Carries adjusted Close only; O/H/L/V stay NaN.
+EOD_CLOSE_PATH = "/equity/getStockEoD/{stock_id}/"
 
 #: Identical to the bhavcopy frame's columns, so a frame from here drops into the same consumers.
 COLUMNS: Tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
@@ -807,7 +810,26 @@ class PriceProvider:
         page_path = build_stock_page_path(stock_id, lookup_symbol, slug)
         page_url = self._absolute(page_path)
         retrieved_at = datetime.now(timezone.utc)
-        token = await self._token_async(stock_id, page_path, force_refresh=False)
+        try:
+            token = await self._token_async(stock_id, page_path, force_refresh=False)
+        except UpstreamServiceError as token_err:
+            if "no OHLC token" not in str(token_err):
+                raise
+            eod_path = EOD_CLOSE_PATH.format(stock_id=stock_id)
+            try:
+                eod_payload = await self._get_json(eod_path, referer=page_url)
+            except UpstreamServiceError:
+                raise token_err from None
+            return narrow(
+                parse_eod_close_payload(
+                    eod_payload,
+                    symbol,
+                    source_url=self._absolute(eod_path),
+                    retrieved_at=retrieved_at,
+                ),
+                start=start,
+                end=end,
+            )
         # The fetch is inside the retry and the parse is deliberately OUTSIDE it. A rejected token
         # and a schema change are both UpstreamServiceError, and re-scraping the token fixes only
         # the first; wrapping the parse would spend a page request discovering that a renamed
@@ -861,6 +883,96 @@ class PriceProvider:
                 symbol, start=start, end=end, include_last_week=include_last_week
             )
         )
+
+
+def parse_eod_close_payload(
+    payload: Any,
+    symbol: str,
+    *,
+    source_url: Optional[str] = None,
+    retrieved_at: Optional[datetime] = None,
+) -> pd.DataFrame:
+    """Parse ``/equity/getStockEoD/{stock_id}/`` into a close-only frame with ``COLUMNS``.
+
+    ``Open``, ``High``, ``Low``, and ``Volume`` are set to ``NaN`` (never fabricated from
+    ``Close``), ``bfinance_synthetic_ohlc`` is ``False``, and ``bfinance_sources_close_only`` is
+    ``True``.
+    """
+    if not isinstance(payload, Mapping):
+        raise UpstreamServiceError(
+            f"the getStockEoD payload for {symbol} is {type(payload).__name__}, expected an object."
+        )
+    err = payload.get("error")
+    if isinstance(err, str) and err.strip():
+        raise UpstreamServiceError(
+            f"the getStockEoD payload for {symbol} reported an error: {err!r}."
+        )
+    raw_dates = payload.get("dates")
+    raw_values = payload.get("values")
+    if not isinstance(raw_dates, list) or not isinstance(raw_values, list):
+        raise UpstreamServiceError(
+            f"the getStockEoD payload for {symbol} is missing 'dates'/'values' lists."
+        )
+    if not raw_dates or len(raw_dates) != len(raw_values):
+        raise UpstreamServiceError(
+            f"the getStockEoD payload for {symbol} has unusable lengths "
+            f"(dates={len(raw_dates)}, values={len(raw_values)})."
+        )
+    index = pd.to_datetime([str(d)[:10] for d in raw_dates], format="%Y-%m-%d", errors="coerce")
+    if index.isna().any():
+        first_bad = next(d for d, bad in zip(raw_dates, index.isna()) if bad)
+        raise UpstreamServiceError(
+            f"the getStockEoD payload for {symbol} has unparseable date {first_bad!r}."
+        )
+    close = np.asarray(pd.to_numeric(raw_values, errors="coerce"), dtype=float)
+    if bool(pd.isna(close).all()):
+        raise UpstreamServiceError(
+            f"the getStockEoD payload for {symbol} has no numeric close values."
+        )
+    n = len(close)
+    nan_col = np.full(n, np.nan, dtype=float)
+    frame = pd.DataFrame(
+        {
+            "Open": nan_col.copy(),
+            "High": nan_col.copy(),
+            "Low": nan_col.copy(),
+            "Close": close,
+            "Volume": nan_col.copy(),
+        },
+        index=pd.DatetimeIndex(index, name="Date"),
+    )
+    frame = frame.sort_index()
+    duplicated = int(frame.index.duplicated().sum())
+    if duplicated:
+        frame = frame[~frame.index.duplicated(keep="last")]
+    first_date = frame.index[0].date().isoformat()
+    last_date = frame.index[-1].date().isoformat()
+    when = retrieved_at or datetime.now(timezone.utc)
+    frame.attrs.update(
+        {
+            "bfinance_provenance": PROVENANCE,
+            "bfinance_symbol": symbol,
+            PRICE_BASIS_ATTR: PRICE_BASIS,
+            DEMERGER_APPLIED_ATTR: DEMERGER_APPLIED,
+            SYNTHETIC_OHLC_ATTR: False,
+            "bfinance_sources_close_only": True,
+            "bfinance_sources_ohlc_fallback": "getStockEoD",
+            SOURCE_ATTR: redact(source_url) if source_url else None,
+            "bfinance_sources_price_retrieved_at": when.isoformat(),
+            "bfinance_sources_price_window": (first_date, last_date),
+            "bfinance_sources_price_rows": int(len(frame)),
+            "bfinance_sources_missing_close_rows": int(pd.isna(frame["Close"]).sum()),
+            CLOSE_LAST_DIVERGENT_ATTR: 0,
+            LAST_WEEK_ATTR: 0,
+            "bfinance_sources_duplicate_dates_dropped": duplicated,
+            NOTE_ATTR: (
+                f"Daily close-only EOD series from trendlyne /equity/getStockEoD/ "
+                f"({len(frame)} sessions, {first_date}..{last_date}): data-eodurl was absent "
+                f"on the equity page. Open, High, Low, and Volume are NaN and never fabricated."
+            ),
+        }
+    )
+    return frame
 
 
 def narrow(

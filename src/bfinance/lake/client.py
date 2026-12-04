@@ -287,6 +287,18 @@ _VERIFIED_PRE2007_ACTIONS: Tuple[Dict[str, Any], ...] = (
 
 _ISO_DATE_RE = re.compile(r"^\s*\d{4}-\d{1,2}-\d{1,2}(?:[T\s].*)?$")
 
+_LIVE_PUBLIC_UA = (
+    "Mozilla/5.0 (compatible; Google-Agent; "
+    "+https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+)
+_LIVE_PUBLIC_TIMEOUT = 15.0
+_FRED_MACRO_SERIES: Tuple[Tuple[str, str], ...] = (
+    ("INDIRLTLT01STM", "India10Y_Pct"),
+    ("IRSTCI01INM156N", "IndiaShortRate_Pct"),
+    ("INTDSRINM193N", "RBIRepo_Pct"),
+    ("INDCPIALLMINMEI", "IndiaCPI_Index"),
+)
+
 
 _FO_INDEX_ALIASES: Dict[str, List[str]] = {
     "NIFTY": ["NIFTY", "S&P CNX NIFTY", "CNX NIFTY"],
@@ -736,6 +748,9 @@ class LakeClient:
         self._remote_aliases_by_canon: Dict[str, Dict[str, Tuple[str, ...]]] = {}
         self._remote_dossiers: OrderedDict[str, Dict[str, pd.DataFrame]] = OrderedDict()
         self._remote_tables: OrderedDict[str, pd.DataFrame] = OrderedDict()
+        self._live_fx_cache: Optional[pd.DataFrame] = None
+        self._live_fx_cache_start: Optional[pd.Timestamp] = None
+        self._live_macro_cache: Optional[pd.DataFrame] = None
 
     @property
     def _http(self) -> httpx.Client:
@@ -804,6 +819,9 @@ class LakeClient:
             self._remote_aliases_by_canon.clear()
             self._remote_dossiers.clear()
             self._remote_tables.clear()
+            self._live_fx_cache = None
+            self._live_fx_cache_start = None
+            self._live_macro_cache = None
             if self._duck is not None:
                 try:
                     self._duck.close()
@@ -2403,6 +2421,32 @@ class LakeClient:
         df.attrs["bfinance_provenance"] = "bfinance_lake_fii_dii"
         return df
 
+    def _format_dated_table(
+        self,
+        df: pd.DataFrame,
+        *,
+        start: Optional[Union[str, date]] = None,
+        end: Optional[Union[str, date]] = None,
+        provenance: str,
+    ) -> pd.DataFrame:
+        if df.empty:
+            return pd.DataFrame()
+        out = df.copy()
+        dt_col = _first_col(out, (_C_DATE, "TradeDate", "Month"))
+        if dt_col is not None:
+            out[dt_col] = _parse_mixed_dates(out[dt_col]).dt.normalize()
+            out = out.dropna(subset=[dt_col]).sort_values(dt_col).drop_duplicates(subset=[dt_col], keep="last")
+            if start is not None:
+                out = out[out[dt_col] >= _to_naive_ts(start)]
+            if end is not None:
+                out = out[out[dt_col] <= _to_naive_ts(end)]
+            if out.empty:
+                return pd.DataFrame(index=_to_ns_index([], name="Date"))
+            out = out.set_index(dt_col)
+            out.index = _to_ns_index(out.index, name="Date")
+        out.attrs["bfinance_provenance"] = provenance
+        return out
+
     def _read_dated_table(
         self,
         rel_path: str,
@@ -2416,21 +2460,175 @@ class LakeClient:
         df = self._read_table(rel_path)
         if df.empty:
             return pd.DataFrame()
-        df = df.copy()
-        dt_col = _first_col(df, (_C_DATE, "TradeDate", "Month"))
-        if dt_col is not None:
-            df[dt_col] = _parse_mixed_dates(df[dt_col]).dt.normalize()
-            df = df.dropna(subset=[dt_col]).sort_values(dt_col).drop_duplicates(subset=[dt_col], keep="last")
-            if start is not None:
-                df = df[df[dt_col] >= _to_naive_ts(start)]
-            if end is not None:
-                df = df[df[dt_col] <= _to_naive_ts(end)]
-            if df.empty:
-                return pd.DataFrame(index=_to_ns_index([], name="Date"))
-            df = df.set_index(dt_col)
-            df.index = _to_ns_index(df.index, name="Date")
-        df.attrs["bfinance_provenance"] = provenance
+        return self._format_dated_table(df, start=start, end=end, provenance=provenance)
+
+    @staticmethod
+    def _parse_frankfurter_fx(payload: Any) -> pd.DataFrame:
+        if not isinstance(payload, dict):
+            return pd.DataFrame()
+        rates = payload.get("rates")
+        if not isinstance(rates, dict) or not rates:
+            return pd.DataFrame()
+        rows: List[Dict[str, Any]] = []
+        for dt_str, vals in rates.items():
+            if not isinstance(vals, dict):
+                continue
+            try:
+                inr = float(vals["INR"]) if vals.get("INR") is not None else np.nan
+            except (TypeError, ValueError):
+                inr = np.nan
+            if not np.isfinite(inr) or inr <= 0.0:
+                continue
+
+            def _cross(ccy: str) -> float:
+                raw = vals.get(ccy)
+                if raw is None:
+                    return np.nan
+                try:
+                    v = float(raw)
+                except (TypeError, ValueError):
+                    return np.nan
+                if not np.isfinite(v) or v <= 0.0:
+                    return np.nan
+                res = inr / v
+                return res if np.isfinite(res) else np.nan
+
+            rows.append(
+                {
+                    "Date": dt_str,
+                    "USDINR": _cross("USD"),
+                    "EURINR": inr,
+                    "GBPINR": _cross("GBP"),
+                    "JPYINR": _cross("JPY"),
+                    "Source": "Frankfurter/ECB",
+                }
+            )
+        if not rows:
+            return pd.DataFrame()
+        df = pd.DataFrame(rows, columns=["Date", "USDINR", "EURINR", "GBPINR", "JPYINR", "Source"])
+        for col in ("USDINR", "EURINR", "GBPINR", "JPYINR"):
+            df[col] = pd.to_numeric(df[col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype("float64")
         return df
+
+    @staticmethod
+    def _parse_fred_csv(text: str, value_col_name: str) -> pd.DataFrame:
+        if not text or "," not in text:
+            return pd.DataFrame()
+        raw = pd.read_csv(io.StringIO(text))
+        if raw.empty or len(raw.columns) < 2:
+            return pd.DataFrame()
+        date_col = raw.columns[0]
+        val_col = raw.columns[1]
+        out = pd.DataFrame(
+            {
+                "Date": _parse_mixed_dates(raw[date_col]).dt.normalize(),
+                value_col_name: pd.to_numeric(raw[val_col], errors="coerce")
+                .replace([np.inf, -np.inf], np.nan)
+                .astype("float64"),
+            }
+        )
+        out = out.dropna(subset=["Date", value_col_name]).sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
+        return out.reset_index(drop=True)
+
+    def _fetch_live_fx_rates(self, *, start: Optional[Union[str, date]] = None) -> pd.DataFrame:
+        req_start = _to_naive_ts(start) if start is not None else pd.Timestamp("1999-01-04")
+        with self._lock:
+            if (
+                self._live_fx_cache is not None
+                and self._live_fx_cache_start is not None
+                and req_start >= self._live_fx_cache_start
+            ):
+                return self._live_fx_cache.copy()
+
+        start_str = req_start.strftime("%Y-%m-%d")
+        frankfurter_urls = (
+            f"https://api.frankfurter.app/{start_str}..?from=EUR&to=INR,USD,GBP,JPY",
+            f"https://api.frankfurter.dev/v1/{start_str}..?from=EUR&to=INR,USD,GBP,JPY",
+        )
+        fred_url = "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DEXINUS"
+        df = pd.DataFrame()
+        try:
+            with httpx.Client(
+                headers={"User-Agent": _LIVE_PUBLIC_UA},
+                follow_redirects=True,
+                timeout=_LIVE_PUBLIC_TIMEOUT,
+            ) as client:
+                for url in frankfurter_urls:
+                    try:
+                        resp = client.get(url)
+                        if resp.status_code == 200:
+                            parsed = self._parse_frankfurter_fx(resp.json())
+                            if not parsed.empty:
+                                df = parsed
+                                break
+                    except Exception as exc:
+                        logger.debug("Live FX fetch failed for %s: %s", url, exc)
+                if df.empty:
+                    try:
+                        resp = client.get(fred_url)
+                        if resp.status_code == 200:
+                            fred_df = self._parse_fred_csv(resp.text, "USDINR")
+                            if not fred_df.empty:
+                                fred_df["EURINR"] = np.nan
+                                fred_df["GBPINR"] = np.nan
+                                fred_df["JPYINR"] = np.nan
+                                fred_df["Source"] = "FRED"
+                                df = fred_df[["Date", "USDINR", "EURINR", "GBPINR", "JPYINR", "Source"]]
+                    except Exception as exc:
+                        logger.debug("Live FX FRED fallback failed: %s", exc)
+        except Exception as exc:
+            logger.debug("Live FX client setup failed: %s", exc)
+            return pd.DataFrame()
+
+        if not df.empty:
+            with self._lock:
+                self._live_fx_cache = df.copy()
+                self._live_fx_cache_start = req_start
+        return df
+
+    def _fetch_live_macro_rates(self) -> pd.DataFrame:
+        with self._lock:
+            if self._live_macro_cache is not None:
+                return self._live_macro_cache.copy()
+
+        series_frames: List[pd.DataFrame] = []
+        try:
+            with httpx.Client(
+                headers={"User-Agent": _LIVE_PUBLIC_UA},
+                follow_redirects=True,
+                timeout=_LIVE_PUBLIC_TIMEOUT,
+            ) as client:
+                for series_id, col_name in _FRED_MACRO_SERIES:
+                    url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+                    try:
+                        resp = client.get(url)
+                        if resp.status_code == 200:
+                            part = self._parse_fred_csv(resp.text, col_name)
+                            if not part.empty:
+                                series_frames.append(part.set_index("Date"))
+                    except Exception as exc:
+                        logger.debug("Live macro FRED fetch failed for %s: %s", series_id, exc)
+        except Exception as exc:
+            logger.debug("Live macro client setup failed: %s", exc)
+            return pd.DataFrame()
+
+        if not series_frames:
+            return pd.DataFrame()
+
+        merged = pd.concat(series_frames, axis=1, join="outer", sort=True).sort_index()
+        num_cols = [col for _, col in _FRED_MACRO_SERIES]
+        for col in num_cols:
+            if col not in merged.columns:
+                merged[col] = np.nan
+            merged[col] = pd.to_numeric(merged[col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype("float64")
+        merged = merged[num_cols].dropna(how="all")
+        if merged.empty:
+            return pd.DataFrame()
+        merged = merged.reset_index()
+        merged["Source"] = "FRED"
+        with self._lock:
+            self._live_macro_cache = merged.copy()
+        return merged
 
     def fx_rates(
         self,
@@ -2438,12 +2636,33 @@ class LakeClient:
         start: Optional[Union[str, date]] = None,
         end: Optional[Union[str, date]] = None,
     ) -> pd.DataFrame:
-        """Daily INR FX cross-rates (USDINR, EURINR, GBPINR, JPYINR) from Lake."""
-        return self._read_dated_table(
-            "macro/fx_rates_inr.parquet",
+        """Daily INR FX cross-rates (USDINR, EURINR, GBPINR, JPYINR) from Lake with live fallback."""
+        if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
+            return pd.DataFrame(index=_to_ns_index([], name="Date"))
+        pol = get_config().policy
+        if pol != "live_only":
+            try:
+                df = self._read_table("macro/fx_rates_inr.parquet")
+            except Exception as exc:
+                logger.debug("Lake fx_rates read failed: %s", exc)
+                df = pd.DataFrame()
+            if not df.empty:
+                return self._format_dated_table(
+                    df,
+                    start=start,
+                    end=end,
+                    provenance="bfinance_lake_fx_rates",
+                )
+        if pol == "lake_only":
+            return pd.DataFrame()
+        live_df = self._fetch_live_fx_rates(start=start)
+        if live_df.empty:
+            return pd.DataFrame()
+        return self._format_dated_table(
+            live_df,
             start=start,
             end=end,
-            provenance="bfinance_lake_fx_rates",
+            provenance="bfinance_live_fx_rates",
         )
 
     def macro_rates(
@@ -2452,12 +2671,33 @@ class LakeClient:
         start: Optional[Union[str, date]] = None,
         end: Optional[Union[str, date]] = None,
     ) -> pd.DataFrame:
-        """Indian macro interest rates (IndiaShortRate_Pct, RBIRepo_Pct, G-Sec) from Lake."""
-        return self._read_dated_table(
-            "macro/india_macro_rates.parquet",
+        """Indian macro interest rates (India10Y_Pct, IndiaShortRate_Pct, RBIRepo_Pct, IndiaCPI_Index)."""
+        if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
+            return pd.DataFrame(index=_to_ns_index([], name="Date"))
+        pol = get_config().policy
+        if pol != "live_only":
+            try:
+                df = self._read_table("macro/india_macro_rates.parquet")
+            except Exception as exc:
+                logger.debug("Lake macro_rates read failed: %s", exc)
+                df = pd.DataFrame()
+            if not df.empty:
+                return self._format_dated_table(
+                    df,
+                    start=start,
+                    end=end,
+                    provenance="bfinance_lake_macro_rates",
+                )
+        if pol == "lake_only":
+            return pd.DataFrame()
+        live_df = self._fetch_live_macro_rates()
+        if live_df.empty:
+            return pd.DataFrame()
+        return self._format_dated_table(
+            live_df,
             start=start,
             end=end,
-            provenance="bfinance_lake_macro_rates",
+            provenance="bfinance_live_macro_rates",
         )
 
     def fpi_monthly_flows(

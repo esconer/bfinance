@@ -180,11 +180,15 @@ _TOOLTIP_SPAN_HINT_CLASSES = frozenset({
 
 
 def _has_nested_tooltip_descendant(tag: Any) -> bool:
+    tag_classes = {c.lower() for c in (tag.get("class") or [])}
+    is_wrapper = "has-tooltip" in tag_classes
     for desc in tag.find_all(True):
         if desc.get("role") == "tooltip":
             return True
         desc_classes = {c.lower() for c in (desc.get("class") or [])}
         if desc_classes & _TOOLTIP_SKIP_CLASSES:
+            return True
+        if is_wrapper and "tooltip" in desc_classes:
             return True
         if any(c.startswith("tooltip") and c != "tooltip" for c in desc_classes):
             return True
@@ -236,12 +240,13 @@ def _extract_table_row_label(cell: Any) -> str:
                     if not other_siblings:
                         parts.extend(_collect(child, is_root=False))
                 continue
-            if name == "span":
-                span_txt = child.get_text(" ", strip=True)
+            if name in ("span", "div", "small", "p"):
+                child_txt = child.get_text(" ", strip=True)
                 has_sibling_text = direct_text_present or bool(parts)
                 if has_sibling_text and (
-                    ":" in span_txt
-                    or len(span_txt) > 20
+                    name == "small"
+                    or ":" in child_txt
+                    or len(child_txt) > 20
                     or bool(classes & _TOOLTIP_SPAN_HINT_CLASSES)
                 ):
                     continue
@@ -296,8 +301,15 @@ class ScreenerHTMLParser:
         # 7. Corporate Documents & Concalls
         concalls, annual_reports, credit_ratings, announcements = self._parse_documents(soup)
 
-        # 8. Peers (from peers_html if provided, else fallback to soup)
-        peers = self._parse_peers(peers_html) if peers_html else []
+        # 8. Peers (from peers_html if provided, else fallback to embedded section#peers in soup)
+        if peers_html:
+            peers = self._parse_peers(peers_html)
+        else:
+            peers_sec = soup.find("section", id="peers")
+            peers_container = (
+                peers_sec.find(id="peers-table-placeholder") if peers_sec else None
+            ) or peers_sec
+            peers = self._parse_peers(peers_container) if peers_container is not None else []
 
         return CompanyProfile(
             symbol=symbol.upper(),
@@ -729,16 +741,19 @@ class ScreenerHTMLParser:
         which reads a leaf industry's own page — and which is itself partial by construction, because
         screener.in's robots.txt disallows the ``?page=``/``?limit=`` that a full list would need.
         """
+        from urllib.parse import unquote
+        from bs4 import NavigableString, Tag
+
         peers: List[PeerStock] = []
         if not peers_html:
             return peers
 
         soup = (
             peers_html
-            if isinstance(peers_html, BeautifulSoup)
+            if isinstance(peers_html, Tag)
             else BeautifulSoup(peers_html, "lxml")
         )
-        table = soup.find("table", class_="data-table")
+        table = soup if getattr(soup, "name", None) == "table" else soup.find("table", class_="data-table")
         if not table:
             return peers
 
@@ -746,45 +761,153 @@ class ScreenerHTMLParser:
         if not rows or len(rows) < 2:
             return peers
 
+        # Map column indices from the header row so we handle all three Screener.in table layouts:
+        #   1) Legacy 11-col (/market/ leaf pages & old /api/company/{id}/peers/): S.No. | Name | CMP ... ROCE
+        #   2) Embedded 10-col (no S.No.): Company | CMP ... ROCE
+        #   3) Embedded 16-col with sector `data-column-group="key-insights"` KPIs before CMP ... ROCE
+        company_href_re = re.compile(r"/company/([A-Z0-9\-&.]+)/", re.IGNORECASE)
+
+        def _header_label(th: Tag) -> str:
+            parts: List[str] = []
+            for child in th.descendants:
+                if not isinstance(child, NavigableString):
+                    continue
+                parent = child.parent
+                skip = False
+                while parent is not None and parent is not th:
+                    cls = {c.lower() for c in (parent.get("class") or [])}
+                    if "tooltip" in cls:
+                        skip = True
+                        break
+                    parent = parent.parent
+                if not skip:
+                    txt = str(child).strip()
+                    if txt:
+                        parts.append(txt)
+            return " ".join(parts).lower()
+
+        col_map: Dict[str, int] = {}
+        header_ths = rows[0].find_all("th")
+        for idx, th in enumerate(header_ths):
+            if th.get("data-column-group") == "key-insights":
+                continue
+            label = _header_label(th)
+            if "s.no" in label or label == "s no":
+                col_map.setdefault("sno", idx)
+            elif "cmp" in label:
+                col_map.setdefault("cmp", idx)
+            elif "p/e" in label:
+                col_map.setdefault("pe", idx)
+            elif "mar cap" in label or "market cap" in label:
+                col_map.setdefault("mcap", idx)
+            elif "div yld" in label or "dividend yield" in label:
+                col_map.setdefault("div_yld", idx)
+            elif "np qtr" in label or "net profit" in label:
+                col_map.setdefault("np_qtr", idx)
+            elif "qtr profit var" in label or "profit var" in label:
+                col_map.setdefault("qtr_profit_var", idx)
+            elif "sales qtr" in label:
+                col_map.setdefault("sales_qtr", idx)
+            elif "qtr sales var" in label or "sales var" in label:
+                col_map.setdefault("qtr_sales_var", idx)
+            elif "roce" in label:
+                col_map.setdefault("roce", idx)
+
+        if any(k in col_map for k in ("cmp", "pe", "mcap")):
+            sno_idx: Optional[int] = col_map.get("sno")
+            name_idx = 1 if sno_idx == 0 else 0
+            cmp_idx: Optional[int] = col_map.get("cmp")
+            pe_idx: Optional[int] = col_map.get("pe")
+            mcap_idx: Optional[int] = col_map.get("mcap")
+            div_yld_idx: Optional[int] = col_map.get("div_yld")
+            np_qtr_idx: Optional[int] = col_map.get("np_qtr")
+            qtr_profit_var_idx: Optional[int] = col_map.get("qtr_profit_var")
+            sales_qtr_idx: Optional[int] = col_map.get("sales_qtr")
+            qtr_sales_var_idx: Optional[int] = col_map.get("qtr_sales_var")
+            roce_idx: Optional[int] = col_map.get("roce")
+        else:
+            # Fallback to legacy positional 11-column layout when headers are absent/synthetic.
+            sno_idx = 0
+            name_idx = 1
+            cmp_idx = 2
+            pe_idx = 3
+            mcap_idx = 4
+            div_yld_idx = 5
+            np_qtr_idx = 6
+            qtr_profit_var_idx = 7
+            sales_qtr_idx = 8
+            qtr_sales_var_idx = 9
+            roce_idx = 10
+
+        def _extract_peer_name(cell_tag: Tag, company_link: Optional[Tag]) -> str:
+            if company_link is not None:
+                return company_link.get_text(" ", strip=True)
+            parts: List[str] = []
+            for child in cell_tag.descendants:
+                if not isinstance(child, NavigableString):
+                    continue
+                parent = child.parent
+                skip = False
+                while parent is not None and parent is not cell_tag:
+                    cls = {c.lower() for c in (parent.get("class") or [])}
+                    if (
+                        "tooltip" in cls
+                        or "has-tooltip" in cls
+                        or parent.get("data-toggle-all-peers") is not None
+                    ):
+                        skip = True
+                        break
+                    parent = parent.parent
+                if not skip:
+                    txt = str(child).strip()
+                    if txt:
+                        parts.append(txt)
+            return " ".join(parts).strip()
+
+        def _cell_num(cells_list: List[str], idx: Optional[int]) -> Optional[float]:
+            if idx is None or idx >= len(cells_list):
+                return None
+            return parse_indian_number(cells_list[idx])
+
         # `rows[1:]` drops the first header row. It also drops any *repeated* header further down:
         # screener.in re-emits the header every 15 rows on the long industry pages, and such a row
         # has no `<td>` at all, so the width guard below skips it. Asserted by the offline suite.
         for tr in rows[1:]:
-            cells = [td.get_text(strip=True) for td in tr.find_all("td")]
-            if len(cells) < 4:
+            td_tags = tr.find_all("td")
+            if len(td_tags) < 4:
                 continue
+            cells = [td.get_text(strip=True) for td in td_tags]
 
-            rank_val = parse_indian_number(cells[0])
-            name = cells[1]
+            rank_val = _cell_num(cells, sno_idx)
+            name_td = td_tags[name_idx] if name_idx < len(td_tags) else td_tags[0]
 
+            name_link = name_td.find("a", href=company_href_re)
+            name = _extract_peer_name(name_td, name_link)
+
+            symbol_link = name_link or tr.find("a", href=company_href_re)
             symbol = None
-            link = tr.find("a")
-            if link and link.get("href"):
-                from urllib.parse import unquote
-
-                href_match = re.search(r"/company/([A-Z0-9\-&.]+)/", unquote(link.get("href")), re.IGNORECASE)
+            if symbol_link and symbol_link.get("href"):
+                href_match = company_href_re.search(unquote(symbol_link.get("href")))
                 if href_match:
                     symbol = href_match.group(1).upper()
 
             peers.append(
                 PeerStock(
                     # `is not None`, not truthiness: the `len(peers)+1` fallback is documented
-                    # above as the *empty-S.No. cell* case (the "Median: N Co." row), and
-                    # parse_indian_number already maps "-" to None. screener.in's S.No. column
-                    # is 1-based, so a real 0 does not occur and this is a latent-consistency
-                    # fix rather than a behaviour change: ranks 1..N are identical either way.
+                    # above as the *empty-S.No. cell* case (the "Median: N Co." row) as well as
+                    # the embedded peers layout without an S.No. column.
                     rank=int(rank_val) if rank_val is not None else len(peers) + 1,
                     name=name,
                     symbol=symbol,
-                    cmp=parse_indian_number(cells[2]) if len(cells) > 2 else None,
-                    pe=parse_indian_number(cells[3]) if len(cells) > 3 else None,
-                    market_cap_cr=parse_indian_number(cells[4]) if len(cells) > 4 else None,
-                    dividend_yield=parse_indian_number(cells[5]) if len(cells) > 5 else None,
-                    net_profit_qtr=parse_indian_number(cells[6]) if len(cells) > 6 else None,
-                    qtr_profit_var=parse_indian_number(cells[7]) if len(cells) > 7 else None,
-                    sales_qtr=parse_indian_number(cells[8]) if len(cells) > 8 else None,
-                    qtr_sales_var=parse_indian_number(cells[9]) if len(cells) > 9 else None,
-                    roce=parse_indian_number(cells[10]) if len(cells) > 10 else None,
+                    cmp=_cell_num(cells, cmp_idx),
+                    pe=_cell_num(cells, pe_idx),
+                    market_cap_cr=_cell_num(cells, mcap_idx),
+                    dividend_yield=_cell_num(cells, div_yld_idx),
+                    net_profit_qtr=_cell_num(cells, np_qtr_idx),
+                    qtr_profit_var=_cell_num(cells, qtr_profit_var_idx),
+                    sales_qtr=_cell_num(cells, sales_qtr_idx),
+                    qtr_sales_var=_cell_num(cells, qtr_sales_var_idx),
+                    roce=_cell_num(cells, roce_idx),
                 )
             )
 
