@@ -8,7 +8,8 @@ import os
 import random
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Union
+
 import httpx
 import pandas as pd
 
@@ -24,7 +25,7 @@ _PEERS_SECTION_RE = re.compile(
 )
 
 
-def extract_warehouse_id(html: str) -> Optional[int]:
+def extract_warehouse_id(html: str) -> int | None:
     """Read the numeric warehouse id off a screener.in company page, or ``None`` if absent."""
     if not html:
         return None
@@ -40,7 +41,7 @@ def _has_embedded_peers_table(html: str) -> bool:
     return bool(m and "<table" in m.group(1).lower())
 
 
-def extract_company_id(html: str) -> Optional[int]:
+def extract_company_id(html: str) -> int | None:
     """Read the numeric company id off a screener.in company page, or ``None`` if absent.
 
     screener.in's robots.txt contains ``Disallow: /*?q=``, and the search route is
@@ -72,7 +73,7 @@ def _company_id_cache_key(symbol: str) -> str:
 _MAX_RETRY_AFTER_SEC = 30.0
 
 
-def _parse_retry_after(resp: httpx.Response) -> Optional[float]:
+def _parse_retry_after(resp: httpx.Response) -> float | None:
     """Parse Retry-After header (delta-seconds), capped; None if absent/invalid."""
     raw = resp.headers.get("Retry-After") if resp is not None else None
     if raw is None:
@@ -89,11 +90,14 @@ from bfinance.cache.sqlite_cache import SQLiteCache
 from bfinance.models.company import CompanyProfile, PeerStock
 from bfinance.screener.charts import ScreenerChartEngine
 from bfinance.screener.parser import ScreenerHTMLParser
-from bfinance.utils.exceptions import RateLimitExceededError, TickerNotFoundError, UpstreamServiceError
+from bfinance.utils.exceptions import (
+    RateLimitExceededError,
+    TickerNotFoundError,
+    UpstreamServiceError,
+)
 from bfinance.utils.http import LoopClientPool
 from bfinance.utils.pacing import pace_host_async
 from bfinance.utils.symbols import normalize_symbol
-
 
 # Realistic desktop browser User-Agent pool for stealth rotation
 USER_AGENTS = [
@@ -170,7 +174,7 @@ class ScreenerClient:
     #: A caller who needs a different number sets it on the instance
     #: (``client.CATEGORY_TTL_HOURS["profile"] = 168.0``); each instance gets its own copy, so one
     #: client cannot silently retune another.
-    CATEGORY_TTL_HOURS: Dict[str, float] = {
+    CATEGORY_TTL_HOURS: dict[str, float] = {
         "search": 168.0,
         "company_id": 168.0,
         "profile": 1.0,
@@ -193,7 +197,7 @@ class ScreenerClient:
         timeout: float = 15.0,
         cache_ttl_hours: float = 24.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = 150.0,
         cache: Union[SQLiteCache, None, _DefaultCache] = USE_DEFAULT_CACHE,
     ):
@@ -241,7 +245,7 @@ class ScreenerClient:
             self.cache = cache
         self.parser = ScreenerHTMLParser()
 
-    def _get_browser_headers(self) -> Dict[str, str]:
+    def _get_browser_headers(self) -> dict[str, str]:
         """Generate realistic randomized browser headers to blend with normal traffic."""
         ua = random.choice(USER_AGENTS)
         headers = {
@@ -271,8 +275,8 @@ class ScreenerClient:
     async def _send_with_retry(
         self,
         url: str,
-        params: Optional[Dict[str, Any]] = None,
-        headers: Optional[Dict[str, str]] = None,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
         follow_redirects: bool = True,
     ) -> httpx.Response:
         req_headers = self._get_browser_headers()
@@ -333,7 +337,7 @@ class ScreenerClient:
 
     # ================================================================= cache plumbing
 
-    def _cache_read(self, cache_key: str) -> Tuple[Optional[Any], str]:
+    def _cache_read(self, cache_key: str) -> tuple[Any | None, str]:
         """Read a cache entry **and** the
         :class:`~bfinance.cache.sqlite_cache.CacheLookup` name for how it was found.
 
@@ -360,7 +364,7 @@ class ScreenerClient:
         lookup = self.cache.get_result(cache_key)
         return lookup.value, lookup.status
 
-    async def search(self, query: str) -> List[Dict[str, Any]]:
+    async def search(self, query: str) -> list[dict[str, Any]]:
         """
         Search companies on Screener.in by name, symbol, or scrip code.
         Returns list of {'id': int, 'name': str, 'url': str}.
@@ -421,7 +425,7 @@ class ScreenerClient:
         except Exception:
             return []
 
-    async def resolve_company_id(self, symbol: str) -> Optional[int]:
+    async def resolve_company_id(self, symbol: str) -> int | None:
         """Resolve the numeric company id from a symbol.
 
         Reads ``data-company-id`` off ``/company/{symbol}/``.
@@ -943,7 +947,7 @@ class ScreenerClient:
         pages = page_info["pages"]
         if total is None or pages is None:
             # The page made no completeness claim. `partial` stays None on purpose.
-            partial: Optional[bool] = None
+            partial: bool | None = None
         else:
             partial = pages > 1 or (len(peers) < total)
         if partial:

@@ -68,7 +68,7 @@ import importlib
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Callable, Mapping, Sequence
 
 from .bindings import call_entry, load_adapter
 from .errors import SourceBasisError, SourceCapabilityError, SourceUnavailableError
@@ -217,21 +217,21 @@ class Plan:
 
     basis: Basis
     basis_explicit: bool
-    ordered: Tuple[SourceSpec, ...]
-    attempts: Tuple[Attempt, ...]
+    ordered: tuple[SourceSpec, ...]
+    attempts: tuple[Attempt, ...]
     excluded: Mapping[str, str]
 
 
 def plan(
     capability: str,
     *,
-    basis: Optional[Any] = None,
-    registry: Optional[Registry] = None,
-    health: Optional[HealthLedger] = None,
-    only: Optional[Sequence[str]] = None,
+    basis: Any | None = None,
+    registry: Registry | None = None,
+    health: HealthLedger | None = None,
+    only: Sequence[str] | None = None,
     disable: Sequence[str] = (),
-    max_ms: Optional[float] = None,
-    requires: Optional[Sequence[str]] = None,
+    max_ms: float | None = None,
+    requires: Sequence[str] | None = None,
 ) -> Plan:
     """Work out the try-order and every exclusion, **without calling anything**.
 
@@ -256,7 +256,7 @@ def plan(
     requested = _requested_basis(capability, basis, reg)
     specs = reg.specs_for(capability)
 
-    excluded: Dict[str, str] = {}
+    excluded: dict[str, str] = {}
     if only is not None:
         wanted = set(only)
         unknown = sorted(wanted - {spec.name for spec in specs})
@@ -299,7 +299,7 @@ def plan(
 
     ordered = led.order(eligible)
     wanted_columns = tuple(requires or ())
-    attempts: List[Attempt] = []
+    attempts: list[Attempt] = []
     for spec in ordered:
         if not spec.serves(requested):
             published = " and ".join(b.value for b in spec.bases)
@@ -353,7 +353,7 @@ def plan(
     )
 
 
-def _requested_basis(capability: str, basis: Optional[Any], registry: Registry) -> Basis:
+def _requested_basis(capability: str, basis: Any | None, registry: Registry) -> Basis:
     """The basis this call is on: the caller's, or the capability's declared default.
 
     A capability whose sources disagree has no honest default unless one is declared, and the
@@ -381,15 +381,15 @@ def _requested_basis(capability: str, basis: Optional[Any], registry: Registry) 
 def resolve(
     capability: str,
     *,
-    request: Optional[Mapping[str, Any]] = None,
-    basis: Optional[Any] = None,
-    registry: Optional[Registry] = None,
-    health: Optional[HealthLedger] = None,
-    fetch: Optional[Fetch] = None,
-    only: Optional[Sequence[str]] = None,
+    request: Mapping[str, Any] | None = None,
+    basis: Any | None = None,
+    registry: Registry | None = None,
+    health: HealthLedger | None = None,
+    fetch: Fetch | None = None,
+    only: Sequence[str] | None = None,
     disable: Sequence[str] = (),
-    max_ms: Optional[float] = None,
-    requires: Optional[Sequence[str]] = None,
+    max_ms: float | None = None,
+    requires: Sequence[str] | None = None,
 ) -> Resolved:
     """Resolve one capability, trying providers in order and falling through on failure.
 
@@ -481,7 +481,7 @@ def resolve(
             f"vendor publishes, not of whether it is up today.\n\n{reg.capability_report()}"
         )
 
-    attempts: List[Attempt] = []
+    attempts: list[Attempt] = []
     # Skips are computed by plan() but recorded here, in try-order, as the loop reaches each row.
     # Recording them up front would put every skip ahead of every call in ``attempts``, and the
     # order of that list is the order the cascade actually considered things in — which is the
@@ -635,7 +635,7 @@ def _finish(
     failed_first = any(a.outcome == FAILED for a in attempts[:served_at])
     served_basis, basis_only_from_request = _served_basis(spec, planned.basis, value)
     mismatch = served_basis is not planned.basis
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         "bfinance_sources_basis_defaulted": not planned.basis_explicit,
         "bfinance_sources_order": [spec.name for spec in planned.ordered],
     }
@@ -671,7 +671,7 @@ def _finish(
     )
 
 
-def _served_basis(spec: SourceSpec, requested: Basis, value: Any) -> Tuple[Basis, bool]:
+def _served_basis(spec: SourceSpec, requested: Basis, value: Any) -> tuple[Basis, bool]:
     """The basis this provider actually answered on, and whether that is only the request echoed.
 
     Resolution order, most authoritative first:
@@ -704,7 +704,7 @@ def _served_basis(spec: SourceSpec, requested: Basis, value: Any) -> Tuple[Basis
     return requested, True
 
 
-def _as_of_of(value: Any, request: Mapping[str, Any]) -> Optional[Any]:
+def _as_of_of(value: Any, request: Mapping[str, Any]) -> Any | None:
     """The currency stamp of a resolved value, or ``None``.
 
     In priority order: what the caller declared, what a nested :class:`Resolved` declared, what
@@ -738,9 +738,9 @@ def unavailable_message(
     basis: Basis,
     attempts: Sequence[Attempt],
     *,
-    excluded: Optional[Mapping[str, str]] = None,
-    registry: Optional[Registry] = None,
-    health: Optional[HealthLedger] = None,
+    excluded: Mapping[str, str] | None = None,
+    registry: Registry | None = None,
+    health: HealthLedger | None = None,
 ) -> str:
     """The refusal text for a capability nothing could serve, built from the attempts.
 

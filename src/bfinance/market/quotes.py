@@ -2,16 +2,15 @@
 Real-time quotes and market summary dictionary builder matching yfinance ticker.info schema.
 """
 
-from datetime import datetime
-from typing import Any, Dict, List, Optional
 import math
 import re
+from datetime import datetime
+from typing import Any
 
 import pandas as pd
 
 from bfinance.models.company import CompanyProfile
 from bfinance.utils.symbols import format_yf_ticker
-
 
 #: Unit of every value-bearing key in the ``info`` dict built by
 #: :meth:`QuoteEngine.build_info_dict`. This is the single source of truth for the dict's
@@ -50,7 +49,7 @@ from bfinance.utils.symbols import format_yf_ticker
 #: Keys injected from ``TopRatios.custom_ratios`` (the pass-through of every raw
 #: screener.in label) are not listed: their unit is whatever screener.in printed for that
 #: label -- percent for the ratio labels, rupees crore for the money ones.
-INFO_VALUE_UNITS: Dict[str, str] = {
+INFO_VALUE_UNITS: dict[str, str] = {
     # identity / classification
     "symbol": "text", "shortName": "text", "longName": "text", "quoteType": "text",
     "currency": "text", "financialCurrency": "text", "exchange": "text",
@@ -109,7 +108,7 @@ def resolve_exchange(symbol: str) -> str:
     return "NSE"
 
 
-def _slugify_key(value: Optional[str]) -> Optional[str]:
+def _slugify_key(value: str | None) -> str | None:
     if not value:
         return None
     slug = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
@@ -117,11 +116,11 @@ def _slugify_key(value: Optional[str]) -> Optional[str]:
 
 
 def map_sector_industry(
-    sector: Optional[str] = None,
-    industry_group: Optional[str] = None,
-    industry: Optional[str] = None,
-    sub_industry: Optional[str] = None,
-) -> Dict[str, Optional[str]]:
+    sector: str | None = None,
+    industry_group: str | None = None,
+    industry: str | None = None,
+    sub_industry: str | None = None,
+) -> dict[str, str | None]:
     """Map 4-level profile taxonomy to yfinance sector/industry (+slug keys)."""
     ind = sub_industry or industry or industry_group or None
     sec = sector or None
@@ -133,7 +132,7 @@ def map_sector_industry(
     }
 
 
-def _close_list(history: Any) -> List[float]:
+def _close_list(history: Any) -> list[float]:
     """Coerce DataFrame (Close/Adj Close/Price), Series, or list to float closes."""
     if history is None:
         return []
@@ -141,7 +140,7 @@ def _close_list(history: Any) -> List[float]:
         for col in ("Close", "Adj Close", "Price"):
             if col in history.columns:
                 s = history[col]
-                out_df: List[float] = []
+                out_df: list[float] = []
                 for v in s.tolist():
                     if v is None or pd.isna(v):
                         continue
@@ -154,7 +153,7 @@ def _close_list(history: Any) -> List[float]:
                 return out_df
         return []
     if isinstance(history, pd.Series):
-        out_s: List[float] = []
+        out_s: list[float] = []
         for v in history.tolist():
             if v is None or pd.isna(v):
                 continue
@@ -166,7 +165,7 @@ def _close_list(history: Any) -> List[float]:
                 out_s.append(f)
         return out_s
     try:
-        out: List[float] = []
+        out: list[float] = []
         for v in history:  # type: ignore[union-attr]
             if v is None:
                 continue
@@ -181,7 +180,7 @@ def _close_list(history: Any) -> List[float]:
         return []
 
 
-def moving_average(closes: Any, window: int) -> Optional[float]:
+def moving_average(closes: Any, window: int) -> float | None:
     """Mean of last `window` closes; None when insufficient (honestly unavailable)."""
     vals = _close_list(closes)
     if window <= 0 or len(vals) < window:
@@ -190,7 +189,7 @@ def moving_average(closes: Any, window: int) -> Optional[float]:
     return float(sum(tail) / len(tail))
 
 
-def previous_close_from_history(closes: Any) -> Optional[float]:
+def previous_close_from_history(closes: Any) -> float | None:
     """Prior-day close (second-last); None when unavailable. No extra network."""
     vals = _close_list(closes)
     if len(vals) >= 2:
@@ -198,7 +197,7 @@ def previous_close_from_history(closes: Any) -> Optional[float]:
     return None
 
 
-def fractional_change_from_history(history: Any) -> Optional[float]:
+def fractional_change_from_history(history: Any) -> float | None:
     """Last close vs the **earliest close in the supplied frame**; None below 2 bars.
 
     This is yfinance's ``fast_info.year_change`` basis, measured in yfinance 1.7.0
@@ -214,7 +213,7 @@ def fractional_change_from_history(history: Any) -> Optional[float]:
     return float((vals[-1] - vals[0]) / vals[0])
 
 
-def average_volume(history: Any, window: int) -> Optional[int]:
+def average_volume(history: Any, window: int) -> int | None:
     """Mean of the last `window` daily ``Volume`` bars, truncated to int; None if short.
 
     Volume is read only from a DataFrame carrying a ``Volume`` column, exactly like
@@ -226,7 +225,7 @@ def average_volume(history: Any, window: int) -> Optional[int]:
     """
     if window <= 0 or not isinstance(history, pd.DataFrame) or "Volume" not in history.columns:
         return None
-    vals: List[int] = []
+    vals: list[int] = []
     try:
         for v in history["Volume"].tolist():
             if v is None:
@@ -245,7 +244,7 @@ def average_volume(history: Any, window: int) -> Optional[int]:
     return int(sum(tail) / len(tail))
 
 
-def _latest_period_end(headers: List[str]) -> Optional[pd.Timestamp]:
+def _latest_period_end(headers: list[str]) -> pd.Timestamp | None:
     """Latest parseable month-end period in a statement's headers, or None.
 
     Screener headers are printed like ``"Mar 2026"``. The annual P&L also carries ``"TTM"``,
@@ -254,7 +253,7 @@ def _latest_period_end(headers: List[str]) -> Optional[pd.Timestamp]:
     maximum rather than ``headers[-1]`` is what keeps a trailing ``TTM`` from moving the
     fiscal-year-end anchor onto the wrong column.
     """
-    dates: List[pd.Timestamp] = []
+    dates: list[pd.Timestamp] = []
     for header in headers or []:
         try:
             dates.append(pd.to_datetime(f"01 {header}", format="%d %b %Y") + pd.offsets.MonthEnd(1))
@@ -280,8 +279,8 @@ class QuoteEngine:
     """
 
     @classmethod
-    def build_info_dict(cls, profile: CompanyProfile, latest_price: Optional[float] = None,
-                        history: Any = None) -> Dict[str, Any]:
+    def build_info_dict(cls, profile: CompanyProfile, latest_price: float | None = None,
+                        history: Any = None) -> dict[str, Any]:
         """
         Merge Screener fundamental ratios with market metrics to match yfinance `ticker.info`.
         `history` is an already-fetched chart/history series (no extra network fan-out).
@@ -296,7 +295,7 @@ class QuoteEngine:
         """
         r = profile.ratios
         symbol = profile.symbol
-        cmp: Optional[float] = (
+        cmp: float | None = (
             r.current_price if r.current_price is not None else latest_price
         )
 
@@ -380,7 +379,7 @@ class QuoteEngine:
         _held_ins = (_prom / 100.0) if _prom is not None else None
 
         # Last volume from already-fetched history (no extra fan-out).
-        _last_vol: Optional[int] = None
+        _last_vol: int | None = None
         try:
             if isinstance(history, pd.DataFrame) and "Volume" in history.columns and len(history) > 0:
                 _last_vol = int(history["Volume"].iloc[-1])
@@ -431,7 +430,7 @@ class QuoteEngine:
         _raw_sym = (symbol or "").strip()
         _yf_symbol = _raw_sym.upper() if _raw_sym.startswith("^") else format_yf_ticker(symbol)
 
-        info: Dict[str, Any] = {
+        info: dict[str, Any] = {
             "symbol": _yf_symbol,
             "shortName": profile.name,
             "longName": profile.name,
@@ -553,7 +552,7 @@ class QuoteEngine:
 
 
 def build_history_metadata(symbol: str, history: Any = None,
-                           current_price: Optional[float] = None) -> Dict[str, Any]:
+                           current_price: float | None = None) -> dict[str, Any]:
     """Build history metadata from already-fetched history (no extra fan-out).
 
     Timezone fields are real NSE/BSE values (Asia/Kolkata, IST, 19800).
@@ -564,11 +563,11 @@ def build_history_metadata(symbol: str, history: Any = None,
     raw_sym = (symbol or "").strip()
     yf_sym = raw_sym.upper() if raw_sym.startswith("^") else format_yf_ticker(symbol or "", exchange=exch)
     closes = _close_list(history)
-    last_close: Optional[float] = float(closes[-1]) if closes else None
+    last_close: float | None = float(closes[-1]) if closes else None
     prev_close = previous_close_from_history(history) if history is not None else None
-    cmp_: Optional[float] = current_price if current_price is not None else last_close
+    cmp_: float | None = current_price if current_price is not None else last_close
 
-    first_ts: Optional[int] = None
+    first_ts: int | None = None
     try:
         if isinstance(history, pd.DataFrame) and len(history) > 0:
             idx = pd.to_datetime(history.index)

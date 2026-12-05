@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Mapping
 
 __all__ = [
     "Basis",
@@ -192,7 +192,7 @@ class Basis(str, Enum):
 #: :attr:`BasisAxis.PRICE`, on purpose. A flow in crore is not an unadjusted price, and calling it
 #: one would make ``reported.comparable(as_traded)`` a question with a plausible-looking answer
 #: instead of an obvious mistake.
-BASIS_AXIS: Dict[Basis, BasisAxis] = {
+BASIS_AXIS: dict[Basis, BasisAxis] = {
     Basis.AS_TRADED: BasisAxis.PRICE,
     Basis.SPLIT_ADJUSTED: BasisAxis.PRICE,
     Basis.DIVIDEND_ADJUSTED: BasisAxis.PRICE,
@@ -292,7 +292,7 @@ SKIPPED_COLUMNS = "skipped_columns"
 #: Every outcome a :class:`Attempt` may carry. Asserted to be exactly this set by
 #: ``tests/test_sources_cascade.py``, so a new outcome cannot be added without deciding whether it
 #: is a call or a non-call.
-ATTEMPT_OUTCOMES: Tuple[str, ...] = (
+ATTEMPT_OUTCOMES: tuple[str, ...] = (
     SERVED,
     FAILED,
     SKIPPED_BASIS,
@@ -303,7 +303,7 @@ ATTEMPT_OUTCOMES: Tuple[str, ...] = (
 #: Outcomes in which the provider was actually invoked. Everything else is a non-call, and the
 #: difference is load-bearing: "never called" is a stronger claim than "called and rejected", and
 #: only the first one means a source with a costly request was spared the request.
-CALLED_OUTCOMES: Tuple[str, ...] = (SERVED, FAILED)
+CALLED_OUTCOMES: tuple[str, ...] = (SERVED, FAILED)
 
 
 @dataclass(frozen=True)
@@ -327,7 +327,7 @@ class Attempt:
     provider: str
     outcome: str
     reason: str = ""
-    basis: Optional[Basis] = None
+    basis: Basis | None = None
 
     @property
     def called(self) -> bool:
@@ -421,8 +421,8 @@ class Resolved:
     basis_requested: Basis
     basis_mismatch: bool
     degraded: bool
-    attempts: Tuple[Attempt, ...]
-    as_of: Optional[Any] = None
+    attempts: tuple[Attempt, ...]
+    as_of: Any | None = None
     attrs: Mapping[str, Any] = field(default_factory=dict)
     #: Health snapshot for the sources consulted, so a caller can see the state of the sources it
     #: did not use as well as the one it did.
@@ -441,16 +441,16 @@ class Resolved:
             )
 
     @property
-    def failed_providers(self) -> Tuple[str, ...]:
+    def failed_providers(self) -> tuple[str, ...]:
         """Names of the providers that were asked and did not answer, in order."""
         return tuple(a.provider for a in self.attempts if a.outcome == FAILED)
 
     @property
-    def skipped_providers(self) -> Tuple[str, ...]:
+    def skipped_providers(self) -> tuple[str, ...]:
         """Names of the providers that were never asked, with the reasons in :attr:`attempts`."""
         return tuple(a.provider for a in self.attempts if not a.called)
 
-    def render_attrs(self) -> Dict[str, Any]:
+    def render_attrs(self) -> dict[str, Any]:
         """This result as ``attrs``, for a caller that wants to hand provenance onward.
 
         The keys are the same vocabulary :mod:`bfinance.statements` already writes — same names,
@@ -479,7 +479,7 @@ class Resolved:
         }
 
     @property
-    def basis_note(self) -> Optional[str]:
+    def basis_note(self) -> str | None:
         """Why the basis moved, or ``None`` when it did not.
 
         Present exactly when :attr:`basis_mismatch` is, and absent otherwise — never an empty
@@ -497,8 +497,8 @@ def served(
     *,
     source: str = "",
     capability: str = "",
-    as_of: Optional[Any] = None,
-    attrs: Optional[Mapping[str, Any]] = None,
+    as_of: Any | None = None,
+    attrs: Mapping[str, Any] | None = None,
 ) -> Resolved:
     """Wrap a value with **the basis the source actually served it on**.
 

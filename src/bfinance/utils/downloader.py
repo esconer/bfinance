@@ -3,7 +3,6 @@ Downloader utility for financial documents (Concall MP3s, transcripts, annual re
 """
 
 from pathlib import Path
-from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -28,7 +27,7 @@ class DocumentDownloader:
         url: str,
         dest_path: str,
         timeout: float = 60.0,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
     ) -> str:
         """
         Download a remote file (PDF, MP3, PPT) to local disk.

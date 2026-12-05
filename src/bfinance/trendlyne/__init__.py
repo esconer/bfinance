@@ -125,9 +125,9 @@ from .client import (
     SNAPSHOT_ONLY_ATTR,
     SNAPSHOT_PERIOD,
     SOURCE_ATTR,
-    SymbolCategory,
     VOLUME_BEFORE_LISTING_ATTR,
     WINDOW_ATTR,
+    SymbolCategory,
     TrendlyneClient,
     TrendlyneSymbol,
     build_attrs,
@@ -176,6 +176,14 @@ from .sectors import (
     sparkline_points,
     taxonomy_counts,
 )
+from .smartoptions import (
+    OPTION_CHAIN_PATH,
+    SMART_OPTIONS_FLAG,
+    OptionChainResult,
+    SmartOptionsClient,
+    parse_option_chain,
+    validate_expiry,
+)
 from .tables import (
     SIGNATURES,
     TableSignature,
@@ -189,14 +197,6 @@ from .tables import (
     normalize_header,
     page_signatures,
     register_signature,
-)
-from .smartoptions import (
-    OPTION_CHAIN_PATH,
-    SMART_OPTIONS_FLAG,
-    OptionChainResult,
-    SmartOptionsClient,
-    parse_option_chain,
-    validate_expiry,
 )
 
 __all__ = [

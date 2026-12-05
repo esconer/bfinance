@@ -5,14 +5,20 @@ Master Ticker facade providing 100% yfinance drop-in compatibility + Indian mark
 import importlib
 import logging
 import math
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Set, Tuple, Union
 from datetime import datetime
+from typing import Any, Callable, Literal, Sequence, Union
+
 import pandas as pd
 
 logger = logging.getLogger("bfinance")
 
 from bfinance.cache.sqlite_cache import SQLiteCache
-from bfinance.market.corporate import ACTIONS_SOURCE_NONE, ACTIONS_SOURCE_NSE, CorporateActionsEngine, YF_TZ
+from bfinance.market.corporate import (
+    ACTIONS_SOURCE_NONE,
+    ACTIONS_SOURCE_NSE,
+    YF_TZ,
+    CorporateActionsEngine,
+)
 from bfinance.market.derivatives import DerivativesEngine
 from bfinance.market.fast_info import FastInfo
 from bfinance.market.ohlcv import OHLCVEngine
@@ -46,7 +52,7 @@ from bfinance.utils.symbols import resolve_exchange_and_symbol
 #: Duplicated rather than imported because this module deliberately lazy-imports
 #: ``market.ratios`` inside the properties that need it, and a module-level import here would
 #: change the import graph for every consumer of ``bfinance.ticker``.
-_CASH_ROW_LABELS: Tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance")
+_CASH_ROW_LABELS: tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance")
 
 # Lake corporate-action column labels held as named constants (AST literal-probe hygiene).
 _LAKE_EXDATE_COL = "ExDate"
@@ -132,7 +138,7 @@ def _fallback_fetch(payload_name: str, payload: Any) -> Callable[[Any], Any]:
     return fetch
 
 
-def _trendlyne_news_item(item_id: str, date_text: Any, title: Any, url: Any, source: Any) -> Dict[str, Any]:
+def _trendlyne_news_item(item_id: str, date_text: Any, title: Any, url: Any, source: Any) -> dict[str, Any]:
     """One trendlyne news card, in the yfinance ``{"id", "content"}`` shape.
 
     The shape is not a preference -- it is what :attr:`Ticker.news` already returns
@@ -201,7 +207,7 @@ def _numeric_targets(series: pd.Series) -> pd.Series:
     return pd.to_numeric(cleaned, errors="coerce")
 
 
-def _targets_from_reports(frame: pd.DataFrame) -> Optional[Dict[str, Any]]:
+def _targets_from_reports(frame: pd.DataFrame) -> dict[str, Any] | None:
     """yfinance price targets derived from a research-reports frame, or ``None``.
 
     A pure function of the frame, with no fetch and no Ticker, so the derivation can be pinned
@@ -256,16 +262,16 @@ def _targets_from_reports(frame: pd.DataFrame) -> Optional[Dict[str, Any]]:
 #: yfinance's estimate index, in its own order. The labels are relative to the vendor's
 #: ``is_current`` row, not to a calendar: ``0q``/``0y`` *are* that row and ``+1q``/``+1y`` the
 #: next one the vendor publishes. See :func:`_estimate_table`.
-_ESTIMATE_INDEX: Tuple[str, ...] = ("0q", "+1q", "0y", "+1y")
+_ESTIMATE_INDEX: tuple[str, ...] = ("0q", "+1q", "0y", "+1y")
 
 #: The estimate columns every statement publishes. The two after these differ by statement --
 #: ``yearAgoEps`` on ``EPS`` and ``yearAgoRevenue`` on ``REVENUE`` -- because a rupee-per-share
 #: figure and a rupee revenue total are not interchangeable and one column name would conflate them.
-_ESTIMATE_COLUMNS: Tuple[str, ...] = ("numberOfAnalysts", "avg", "low", "high")
+_ESTIMATE_COLUMNS: tuple[str, ...] = ("numberOfAnalysts", "avg", "low", "high")
 
 #: ``Ticker.recommendations``' column names: yfinance's on the right, the vendor section's on the
 #: left. A rename rather than a rebuild, so no count is re-derived from another count.
-_RECOMMENDATION_COLUMNS: Dict[str, str] = {
+_RECOMMENDATION_COLUMNS: dict[str, str] = {
     "as_of": "period",
     "strong_buy": "strongBuy",
     "buy": "buy",
@@ -297,7 +303,7 @@ def _bool_column(frame: pd.DataFrame, name: str, default: bool) -> pd.Series:
 
 def _estimate_table(
     frame: pd.DataFrame, statement: str, year_ago_column: str
-) -> Tuple[pd.DataFrame, Optional[str]]:
+) -> tuple[pd.DataFrame, str | None]:
     """yfinance's ``0q/+1q/0y/+1y`` estimate grid from one statement's rows. Returns ``(frame, note)``.
 
     Pure, so the placement rule can be pinned against the recorded page without a Ticker.
@@ -324,9 +330,9 @@ def _estimate_table(
     """
     columns = list(_ESTIMATE_COLUMNS) + [year_ago_column, "growth"]
     rows = frame[frame["statement"] == statement] if not frame.empty else frame
-    picked: Dict[str, Any] = {}
-    absent: List[str] = []
-    withheld: List[str] = []
+    picked: dict[str, Any] = {}
+    absent: list[str] = []
+    withheld: list[str] = []
 
     for period_type, (now_label, next_label) in (
         ("QUARTER", ("0q", "+1q")),
@@ -357,7 +363,7 @@ def _estimate_table(
         else:
             picked[next_label] = forward.iloc[0]
 
-    records: Dict[str, Dict[str, Any]] = {}
+    records: dict[str, dict[str, Any]] = {}
     for label, row in picked.items():
         record = {
             "numberOfAnalysts": _float_or_nan(row.get("analysts")),
@@ -387,7 +393,7 @@ def _estimate_table(
     table = table.reindex(labels)
     table.index = pd.Index(labels, name="period")
 
-    parts: List[str] = []
+    parts: list[str] = []
     if absent:
         parts.append(
             "Absent cells: "
@@ -508,13 +514,13 @@ def _lake_is_ready(lake: Any) -> bool:
 
 
 def _normalize_statement_columns_ym(
-    df: Optional[pd.DataFrame],
-) -> Tuple[pd.DataFrame, Dict[Tuple[int, int], pd.Timestamp]]:
+    df: pd.DataFrame | None,
+) -> tuple[pd.DataFrame, dict[tuple[int, int], pd.Timestamp]]:
     """Coerce statement columns to month-end ``datetime64[ns]`` keyed by ``(year, month)``."""
     if df is None or df.empty:
         return pd.DataFrame(), {}
-    ym_to_ts: Dict[Tuple[int, int], pd.Timestamp] = {}
-    ym_to_series: Dict[Tuple[int, int], pd.Series] = {}
+    ym_to_ts: dict[tuple[int, int], pd.Timestamp] = {}
+    ym_to_series: dict[tuple[int, int], pd.Series] = {}
     for col in df.columns:
         ts = pd.to_datetime(col, errors="coerce")
         if pd.isna(ts):
@@ -554,7 +560,7 @@ def _is_finite_number(val: Any) -> bool:
 
 def _layer_xbrl_with_screener(
     xbrl_df: pd.DataFrame,
-    screener_df: Optional[pd.DataFrame],
+    screener_df: pd.DataFrame | None,
     *,
     fill_sparse_cells: bool = True,
 ) -> pd.DataFrame:
@@ -596,13 +602,13 @@ def _layer_xbrl_with_screener(
     backfill_only_yms = s_yms - x_yms
     overlap_yms = s_yms & x_yms
 
-    all_ym_map: Dict[Tuple[int, int], pd.Timestamp] = dict(x_ym_map)
+    all_ym_map: dict[tuple[int, int], pd.Timestamp] = dict(x_ym_map)
     for ym in backfill_only_yms:
         all_ym_map[ym] = s_ym_map[ym]
 
     # Build combined row index preserving XBRL order first, then any Screener rows that
     # actually contribute finite values.
-    ordered_rows: List[str] = list(x_norm.index)
+    ordered_rows: list[str] = list(x_norm.index)
     seen_rows = set(ordered_rows)
     for row_label in s_norm.index:
         if row_label in seen_rows:
@@ -622,7 +628,7 @@ def _layer_xbrl_with_screener(
             seen_rows.add(row_label)
 
     # Determine which backfill-only periods actually contribute at least one finite cell.
-    used_backfill_yms: Set[Tuple[int, int]] = set()
+    used_backfill_yms: set[tuple[int, int]] = set()
     for ym in backfill_only_yms:
         s_ts = s_ym_map[ym]
         if any(_is_finite_number(v) for v in s_norm[s_ts]):
@@ -692,18 +698,18 @@ class Ticker:
     def __init__(
         self,
         ticker: str,
-        session: Optional[Any] = None,
+        session: Any | None = None,
         *,
         cache_ttl_hours: float = 24.0,
         timeout: float = 15.0,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         raise_errors: bool = False,
         statement_fallback: bool = False,
         trendlyne_sections: bool = False,
         multi_level_index: bool = True,
         lake_screener_fallback: bool = True,
-        cache: Optional[SQLiteCache] = None,
-        screener_client: Optional[ScreenerClient] = None,
+        cache: SQLiteCache | None = None,
+        screener_client: ScreenerClient | None = None,
     ):
         """Args:
             session: yfinance's second positional, and therefore the object a drop-in caller's
@@ -762,11 +768,11 @@ class Ticker:
         # them only for the screener client; forwarding them is what makes
         # ``Ticker("TCS", timeout=3.0, proxy=...)`` mean the same thing on the opt-in surface.
         self._section_timeout: float = timeout
-        self._section_proxy: Optional[str] = proxy
+        self._section_proxy: str | None = proxy
         # Built on the first section call and reused after, so the sitemap index, the per-symbol
         # record and the pacing slot are shared across the seven members. ``None`` until then --
         # and for a default Ticker, forever.
-        self._section_client_instance: Optional[Any] = None
+        self._section_client_instance: Any | None = None
         if cache is None:
             cache = SQLiteCache(default_ttl_hours=cache_ttl_hours) if cache_ttl_hours > 0 else None
         self.cache = cache
@@ -778,13 +784,13 @@ class Ticker:
         self.ohlcv_engine = OHLCVEngine(self.screener_client)
 
         # Lazy caches
-        self._profile: Optional[CompanyProfile] = None
-        self._info: Optional[Dict[str, Any]] = None
-        self._fast_info: Optional[FastInfo] = None
+        self._profile: CompanyProfile | None = None
+        self._info: dict[str, Any] | None = None
+        self._fast_info: FastInfo | None = None
         # Last 1y history frame `info` already fetched, reused by history_metadata so the
         # previous close is a real bar instead of a fabricated constant -- and so metadata
         # costs no extra round trip.
-        self._history_for_metadata: Optional[pd.DataFrame] = None
+        self._history_for_metadata: pd.DataFrame | None = None
         # True while the last profile load failed and produced only the empty fallback.
         # Without it, one cached fallback latches _info/_fast_info shut for good.
         self._profile_degraded: bool = False
@@ -796,24 +802,24 @@ class Ticker:
         # `data_warnings` so a caller holding a missing field can read the reason instead of
         # having to guess -- a 52-week range that is absent because history failed used to be
         # indistinguishable from a company that has none.
-        self._degradations: List[str] = []
+        self._degradations: list[str] = []
         # Fallback-vendor payloads already fetched for this object, keyed by symbol. Empty here
         # and populated only by the opt-in statement fallback, so the default path opens no
         # socket. See `_fundamentals_payload`.
-        self._fundamentals_payloads: Dict[str, Any] = {}
+        self._fundamentals_payloads: dict[str, Any] = {}
         # The symbol page's six sections, fetched once through `_stock_page_section` and shared by
         # the six yfinance-named consensus members. `None` until one of them is called, and
         # forever on a default Ticker: nothing here is reachable with `trendlyne_sections=False`.
-        self._stock_page_sections: Optional[Dict[str, pd.DataFrame]] = None
+        self._stock_page_sections: dict[str, pd.DataFrame] | None = None
         # The insider/SAST table, fetched once. A separate route from the symbol page, so a
         # separate cache -- and `None` again means "not asked for".
-        self._insider_transactions: Optional[pd.DataFrame] = None
+        self._insider_transactions: pd.DataFrame | None = None
         # NSE's parsed corporate-actions frame, shared by `isin`, `splits` and `actions`. None
         # until one of them is called: the default path (and `dividends`, which reads the
         # Screener.in profile instead) never fetches it.
-        self._actions_events: Optional[pd.DataFrame] = None
+        self._actions_events: pd.DataFrame | None = None
         # Memoized Lake (dividends, splits, actions) tuple when Lake is active.
-        self._lake_actions_cache: Optional[Tuple[pd.Series, pd.Series, pd.DataFrame]] = None
+        self._lake_actions_cache: tuple[pd.Series, pd.Series, pd.DataFrame] | None = None
 
     # --------------------------------------------------- Observability
     def _degrade(self, what: str, cause: str) -> None:
@@ -823,7 +829,7 @@ class Ticker:
         logger.warning(message)
 
     @property
-    def data_warnings(self) -> Tuple[str, ...]:
+    def data_warnings(self) -> tuple[str, ...]:
         """
         Every non-fatal degradation recorded on this Ticker, oldest first.
 
@@ -840,7 +846,7 @@ class Ticker:
     def _is_index_symbol(self) -> bool:
         return self.ticker.startswith("^") or self.symbol.startswith("^")
 
-    def _resolve_renamed_symbol(self) -> Optional[str]:
+    def _resolve_renamed_symbol(self) -> str | None:
         from bfinance.config import get_config
         if get_config().policy == "live_only":
             return None
@@ -934,7 +940,7 @@ class Ticker:
 
     def _read_statement(
         self, statement: FinancialStatement, label: str
-    ) -> Tuple[pd.DataFrame, Optional[str]]:
+    ) -> tuple[pd.DataFrame, str | None]:
         """
         Materialise a statement, or say why it could not be read. Returns ``(frame, error)``.
 
@@ -961,7 +967,7 @@ class Ticker:
 
     def _fallback_statement_frame(
         self, kind: str, frequency: str
-    ) -> Tuple[pd.DataFrame, Optional[str]]:
+    ) -> tuple[pd.DataFrame, str | None]:
         """One statement from the second vendor, or an empty frame plus the reason.
 
         Returns ``(frame, error)``.
@@ -1173,7 +1179,7 @@ class Ticker:
 
     def _section_call(
         self, what: str, method: str, *args: Any, **kwargs: Any
-    ) -> Tuple[Any, Optional[str]]:
+    ) -> tuple[Any, str | None]:
         """Run one section method through the client's **sync** twin. Returns ``(value, error)``.
 
         ``error`` is ``None`` **only** when ``value`` is the real answer the vendor sent -- the
@@ -1207,7 +1213,7 @@ class Ticker:
 
     def _stock_page_section(
         self, section: str, what: str
-    ) -> Tuple[pd.DataFrame, Optional[str]]:
+    ) -> tuple[pd.DataFrame, str | None]:
         """One of the six symbol-page sections, from a page this Ticker fetches at most once.
 
         The six sections are parsed out of the **same document** as the OHLC token
@@ -1238,7 +1244,7 @@ class Ticker:
             )
         return self._stock_page_sections[section], None
 
-    def _corporate_actions_events(self) -> Tuple[pd.DataFrame, Optional[str]]:
+    def _corporate_actions_events(self) -> tuple[pd.DataFrame, str | None]:
         """NSE's parsed corporate-actions frame for this symbol, fetched once. ``(frame, error)``.
 
         ``error`` is ``None`` **only** when the feed answered, the same contract
@@ -1290,7 +1296,7 @@ class Ticker:
         self._actions_events = events
         return events, None
 
-    def _lake_actions_frames(self) -> Optional[Tuple[pd.Series, pd.Series, pd.DataFrame]]:
+    def _lake_actions_frames(self) -> tuple[pd.Series, pd.Series, pd.DataFrame] | None:
         """Resolve (dividends, splits, actions) on true ex-dates from Lake when active."""
         if self._lake_actions_cache is not None:
             return self._lake_actions_cache
@@ -1329,8 +1335,8 @@ class Ticker:
             work = work.dropna(subset=[_LAKE_EXDATE_COL])
             div_vals = pd.to_numeric(work.get(_LAKE_DIV_COL, 0.0), errors="coerce").fillna(0.0)
             spl_vals = pd.to_numeric(work.get(_LAKE_SPLIT_COL, 1.0), errors="coerce").fillna(1.0)
-            div_map: Dict[Any, float] = {}
-            spl_map: Dict[Any, float] = {}
+            div_map: dict[Any, float] = {}
+            spl_map: dict[Any, float] = {}
             for dt_val, dv, sp in zip(work[_LAKE_EXDATE_COL], div_vals, spl_vals):
                 dv_f, sp_f = float(dv), float(sp)
                 if dv_f > 0.0:
@@ -1353,8 +1359,8 @@ class Ticker:
             return None
 
     def _lake_statement_frame(
-        self, kind: Literal["income", "balance_sheet", "cash_flow"], freq: str, as_of: Optional[Any] = None
-    ) -> Tuple[pd.DataFrame, bool]:
+        self, kind: Literal["income", "balance_sheet", "cash_flow"], freq: str, as_of: Any | None = None
+    ) -> tuple[pd.DataFrame, bool]:
         """Try Lake XBRL statement first. Returns (df, block_live_fallback)."""
         from bfinance.config import get_config
         policy = get_config().policy
@@ -1529,7 +1535,7 @@ class Ticker:
         return self._fast_info
 
     @property
-    def info(self) -> Dict[str, Any]:
+    def info(self) -> dict[str, Any]:
         """
         Unified metrics dictionary matching yfinance `ticker.info`.
 
@@ -1571,8 +1577,8 @@ class Ticker:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Optional[Union[str, datetime]] = None,
-        end: Optional[Union[str, datetime]] = None,
+        start: Union[str, datetime] | None = None,
+        end: Union[str, datetime] | None = None,
         prepost: bool = False,
         actions: bool = True,
         auto_adjust: bool = True,
@@ -1584,9 +1590,9 @@ class Ticker:
         raise_errors: bool = False,
         ohlc: Literal["bhavcopy", "synthetic"] = "bhavcopy",
         adjust_corporate_actions: bool = True,
-        source: Optional[str] = None,
-        sources: Optional[Sequence[str]] = None,
-        requires: Optional[Sequence[str]] = None,
+        source: str | None = None,
+        sources: Sequence[str] | None = None,
+        requires: Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """
         Historical OHLCV DataFrame matching exact yfinance `ticker.history()` signature and schema.
@@ -1729,8 +1735,8 @@ class Ticker:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Optional[Union[str, datetime]] = None,
-        end: Optional[Union[str, datetime]] = None,
+        start: Union[str, datetime] | None = None,
+        end: Union[str, datetime] | None = None,
         prepost: bool = False,
         actions: bool = True,
         auto_adjust: bool = True,
@@ -1742,9 +1748,9 @@ class Ticker:
         raise_errors: bool = False,
         ohlc: Literal["bhavcopy", "synthetic"] = "bhavcopy",
         adjust_corporate_actions: bool = True,
-        source: Optional[str] = None,
-        sources: Optional[Sequence[str]] = None,
-        requires: Optional[Sequence[str]] = None,
+        source: str | None = None,
+        sources: Sequence[str] | None = None,
+        requires: Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """Async variant of history().
 
@@ -1789,7 +1795,7 @@ class Ticker:
     # outcome worse than a raise -- a caller who passed ``pretty=True`` got a frame whose index
     # vocabulary had nothing to do with the flag.
     def get_income_stmt(
-        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None
+        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None
     ) -> Union[pd.DataFrame, dict]:
         """Fetch income statement matching yfinance `get_income_stmt()`.
 
@@ -1832,7 +1838,7 @@ class Ticker:
         return df
 
     def get_balance_sheet(
-        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None
+        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None
     ) -> Union[pd.DataFrame, dict]:
         """Fetch balance sheet matching yfinance `get_balance_sheet()`.
 
@@ -1862,7 +1868,7 @@ class Ticker:
         return df
 
     def get_cash_flow(
-        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None
+        self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None
     ) -> Union[pd.DataFrame, dict]:
         """Fetch cash flow statement matching yfinance `get_cash_flow()`.
 
@@ -1891,7 +1897,7 @@ class Ticker:
             return df.to_dict()
         return df
 
-    def get_cashflow(self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Optional[Any] = None):
+    def get_cashflow(self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None):
         """Alias for get_cash_flow; ``pretty=True`` raises there for the same reason."""
         return self.get_cash_flow(as_dict=as_dict, pretty=pretty, freq=freq, as_of=as_of)
 
@@ -2030,7 +2036,7 @@ class Ticker:
         return series
 
     @property
-    def isin(self) -> Optional[str]:
+    def isin(self) -> str | None:
         """
         The instrument's ISIN, or ``None`` -- never ``""`` and never a guess.
 
@@ -2147,13 +2153,13 @@ class Ticker:
         return CorporateActionsEngine.build_capital_gains()
 
     @property
-    def calendar(self) -> Dict[str, Any]:
+    def calendar(self) -> dict[str, Any]:
         """Upcoming earnings and corporate events calendar matching yfinance `ticker.calendar`."""
         profile = self._ensure_profile()
         return CorporateActionsEngine.build_calendar(profile, self.dividends)
 
     @property
-    def analyst_price_targets(self) -> Optional[Dict[str, Any]]:
+    def analyst_price_targets(self) -> dict[str, Any] | None:
         """Analyst price targets summary matching yfinance, from trendlyne's research reports.
 
         **Without ``Ticker(..., trendlyne_sections=True)`` this is ``None``**, which is the whole
@@ -2240,7 +2246,7 @@ class Ticker:
         )
 
     @property
-    def options(self) -> Tuple[str, ...]:
+    def options(self) -> tuple[str, ...]:
         """F&O expiry dates from configured Lake F&O (when available), else () (yfinance 1.7.0)."""
         from bfinance.config import get_config
         if get_config().policy != "live_only":
@@ -2255,7 +2261,7 @@ class Ticker:
 
     def option_chain(
         self,
-        date: Optional[str] = None,
+        date: str | None = None,
         *,
         source: Literal["auto", "lake", "smartoptions"] = "auto",
     ) -> OptionChain:
@@ -2311,7 +2317,7 @@ class Ticker:
         return CorporateActionsEngine.build_mutualfund_holders()
 
     @property
-    def news(self) -> List[Dict[str, Any]]:
+    def news(self) -> list[dict[str, Any]]:
         """Latest announcements adapted to yfinance {id, content} news shape."""
         profile = self._ensure_profile()
         return CorporateActionsEngine.build_news(profile.announcements)
@@ -2323,7 +2329,7 @@ class Ticker:
     # frame) when the fetch fails -- with the reason on `data_warnings` in every one of those
     # cases. None of them is reached by an existing property, so none of them changes one.
 
-    def trendlyne_news(self, page: int = 1) -> List[Dict[str, Any]]:
+    def trendlyne_news(self, page: int = 1) -> list[dict[str, Any]]:
         """trendlyne's ``/latest-news/`` page for this symbol, in the yfinance news shape.
 
         The **same** ``{"id", "content": {title, link, publisher, provider, time, pubDate,
@@ -2400,7 +2406,7 @@ class Ticker:
         frame, error = self._section_call("trendlyne bulk and block deals", "bulk_block_deals")
         return pd.DataFrame() if error is not None else frame
 
-    def trendlyne_buy_sell_zone(self) -> Dict[str, pd.DataFrame]:
+    def trendlyne_buy_sell_zone(self) -> dict[str, pd.DataFrame]:
         """The PE-band grids on both bases: ``{"standalone", "consolidated"}``.
 
         Two frames, keyed by the ``div.tab-pane`` they live in rather than by their headers,
@@ -2425,7 +2431,7 @@ class Ticker:
         frame, error = self._section_call("trendlyne technical signals", "technical_signals")
         return pd.DataFrame() if error is not None else frame
 
-    def trendlyne_swot(self) -> Dict[str, pd.DataFrame]:
+    def trendlyne_swot(self) -> dict[str, pd.DataFrame]:
         """The SWOT widget's five fact tables, keyed by their tab pane.
 
         Five single-column frames whose header cell *is* the fact; each publishes that heading
@@ -2713,49 +2719,49 @@ class Ticker:
 
     # ----------------------------------------------- Indian Superpower Properties
     @property
-    def sector(self) -> Optional[str]:
+    def sector(self) -> str | None:
         """Macro sector classification from Screener/Exchange taxonomy."""
         profile = self._ensure_profile()
         return profile.sector
 
     @property
-    def industry_group(self) -> Optional[str]:
+    def industry_group(self) -> str | None:
         """Industry group classification."""
         profile = self._ensure_profile()
         return profile.industry_group
 
     @property
-    def industry(self) -> Optional[str]:
+    def industry(self) -> str | None:
         """Specific industry classification."""
         profile = self._ensure_profile()
         return profile.industry
 
     @property
-    def sub_industry(self) -> Optional[str]:
+    def sub_industry(self) -> str | None:
         """Micro sub-industry classification."""
         profile = self._ensure_profile()
         return profile.sub_industry
 
     @property
-    def indices(self) -> List[str]:
+    def indices(self) -> list[str]:
         """List of NSE/BSE indices this equity is part of (e.g. Nifty 50, BSE Sensex)."""
         profile = self._ensure_profile()
         return profile.indices
 
     @property
-    def concalls(self) -> List[Concall]:
+    def concalls(self) -> list[Concall]:
         """Conference call transcript PDFs, audio recordings (MP3s), and PPT presentations."""
         profile = self._ensure_profile()
         return profile.concalls
 
     @property
-    def annual_reports(self) -> List[Dict[str, str]]:
+    def annual_reports(self) -> list[dict[str, str]]:
         """10+ years annual reports direct PDF download URLs."""
         profile = self._ensure_profile()
         return profile.annual_reports
 
     @property
-    def credit_ratings(self) -> List[Dict[str, str]]:
+    def credit_ratings(self) -> list[dict[str, str]]:
         """Credit rating agency reports (CRISIL, ICRA, CARE, India Ratings)."""
         profile = self._ensure_profile()
         return profile.credit_ratings
@@ -2793,7 +2799,7 @@ class Ticker:
         return profile.ratios_history.to_dataframe(orient="columns")
 
     @property
-    def custom_ratios(self) -> Dict[str, Any]:
+    def custom_ratios(self) -> dict[str, Any]:
         """Complete dictionary of advanced institutional ratios (Piotroski, Graham, EV, EBITDA, etc.).
 
         Provenance keys travel with the result, so a caller can tell a computed metric from an
@@ -2835,12 +2841,12 @@ class Ticker:
         return self.custom_ratios.get("piotroski_score", 0)
 
     @property
-    def graham_number(self) -> Optional[float]:
+    def graham_number(self) -> float | None:
         """Benjamin Graham Maximum Fair Value Number in ₹."""
         return self.custom_ratios.get("graham_number")
 
     @property
-    def enterprise_value(self) -> Optional[float]:
+    def enterprise_value(self) -> float | None:
         """Enterprise Value (Market Cap + Debt - Cash) in ₹ Cr, or ``None`` when a leg is unknown.
 
         ``None`` is the common case for Indian equities and is **not** an error: the screener.in
@@ -2864,23 +2870,23 @@ class Ticker:
         return self.custom_ratios.get("enterprise_value_cr", 0.0)
 
     @property
-    def ev_to_ebitda(self) -> Optional[float]:
+    def ev_to_ebitda(self) -> float | None:
         """Enterprise Value to EBITDA multiple."""
         return self.custom_ratios.get("ev_to_ebitda")
 
     @property
-    def interest_coverage(self) -> Optional[float]:
+    def interest_coverage(self) -> float | None:
         """Interest Coverage Ratio (EBIT / Interest)."""
         return self.custom_ratios.get("interest_coverage")
 
     @property
-    def cagrs(self) -> Dict[str, Dict[str, str]]:
+    def cagrs(self) -> dict[str, dict[str, str]]:
         """Compounded Sales, Profit, Stock Price, and ROE CAGRs (10Y, 5Y, 3Y, 1Y)."""
         profile = self._ensure_profile()
         return profile.cagrs
 
     @property
-    def pros_cons(self) -> Dict[str, List[str]]:
+    def pros_cons(self) -> dict[str, list[str]]:
         """Automated qualitative investment insights (Pros and Cons)."""
         profile = self._ensure_profile()
         return {"pros": profile.analysis.pros, "cons": profile.analysis.cons}
@@ -2909,7 +2915,7 @@ class Ticker:
         return await self.screener_client.get_chart_timeseries(self.symbol, metric=metric, days=days)
 
     @property
-    def history_metadata(self) -> Dict[str, Any]:
+    def history_metadata(self) -> dict[str, Any]:
         """
         Metadata dictionary for historical data matching yfinance 1.7.0 `ticker.history_metadata`.
 
@@ -2921,7 +2927,7 @@ class Ticker:
         current_price = self.info.get("currentPrice")
         return build_history_metadata(self.ticker, self._history_for_metadata, current_price)
 
-    def get_history_metadata(self) -> Dict[str, Any]:
+    def get_history_metadata(self) -> dict[str, Any]:
         """Alias for history_metadata matching yfinance."""
         return self.history_metadata
 
@@ -2953,7 +2959,7 @@ class Ticker:
         bs, bs_error = self._read_statement(profile.balance_sheet, "balance sheet")
         pnl, pnl_error = self._read_statement(profile.profit_loss, "profit and loss")
 
-        def _latest(df: pd.DataFrame, row: str, stmt_label: str) -> Optional[float]:
+        def _latest(df: pd.DataFrame, row: str, stmt_label: str) -> float | None:
             try:
                 if df.empty or row not in df.index:
                     return None
@@ -2985,8 +2991,8 @@ class Ticker:
             None,
         )
 
-        ev: Optional[float] = None
-        ev_omitted: Optional[str] = None
+        ev: float | None = None
+        ev_omitted: str | None = None
         if bs_error is not None:
             ev_omitted = f"balance sheet unreadable: {bs_error}"
         elif cash_cr is None:
@@ -3057,7 +3063,7 @@ class Ticker:
     # The ``as_dict`` keyword IS honoured wherever yfinance has it (``get_major_holders`` and
     # the two holder tables): it is the value's own ``to_dict()``, not a second derivation.
 
-    def get_info(self) -> Dict[str, Any]:
+    def get_info(self) -> dict[str, Any]:
         """Alias for :attr:`info` matching yfinance ``get_info()``."""
         return self.info
 
@@ -3065,11 +3071,11 @@ class Ticker:
         """Alias for :attr:`fast_info` matching yfinance ``get_fast_info()``."""
         return self.fast_info
 
-    def get_calendar(self) -> Dict[str, Any]:
+    def get_calendar(self) -> dict[str, Any]:
         """Alias for :attr:`calendar` matching yfinance ``get_calendar()``."""
         return self.calendar
 
-    def get_news(self, count: int = 10) -> List[Dict[str, Any]]:
+    def get_news(self, count: int = 10) -> list[dict[str, Any]]:
         """Alias for :attr:`news` matching yfinance ``get_news(count=10)``.
 
         ``count`` caps the number of items, as yfinance's own ``snippetCount`` does; the items
@@ -3127,13 +3133,13 @@ class Ticker:
         data = self.mutualfund_holders
         return data.to_dict() if as_dict else data
 
-    def get_analyst_price_targets(self) -> Optional[Dict[str, Any]]:
+    def get_analyst_price_targets(self) -> dict[str, Any] | None:
         """Alias for :attr:`analyst_price_targets` matching yfinance
         ``get_analyst_price_targets()``."""
         return self.analyst_price_targets
 
     def get_valuation_measures(
-        self, freq: str = "quarterly", periods: Optional[int] = 5
+        self, freq: str = "quarterly", periods: int | None = 5
     ) -> pd.DataFrame:
         """Alias for :attr:`valuation_measures` matching yfinance ``get_valuation_measures()``.
 
@@ -3213,7 +3219,7 @@ class Ticker:
         return DocumentDownloader.download_file(url, dest_path)
 
     # ----------------------------------------------- AI / LLM Context & Prompts Engine
-    def to_ai_context(self, format: Literal["markdown", "json"] = "markdown", sections: Optional[Set[str]] = None) -> Any:
+    def to_ai_context(self, format: Literal["markdown", "json"] = "markdown", sections: set[str] | None = None) -> Any:
         """
         Generate complete AI-ready financial dossier for LLMs (Markdown string or structured JSON dict).
         """

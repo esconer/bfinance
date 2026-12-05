@@ -60,7 +60,7 @@ sets, and matching it is the point.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Iterator, Sequence
 
 from .bindings import PATH as _BINDINGS
 from .model import Basis
@@ -145,10 +145,10 @@ class SourceSpec:
     """
 
     name: str
-    capabilities: Tuple[str, ...]
-    bases: Tuple[Basis, ...]
+    capabilities: tuple[str, ...]
+    bases: tuple[Basis, ...]
     note: str
-    provides: Tuple[str, ...] = ()
+    provides: tuple[str, ...] = ()
     module: str = ""
     entry: str = ""
     adapter: str = ""
@@ -201,7 +201,7 @@ class SourceSpec:
         """Whether this row publishes ``basis`` and so is eligible for a request on it."""
         return basis in self.bases
 
-    def missing_columns(self, required: Sequence[str]) -> Tuple[str, ...]:
+    def missing_columns(self, required: Sequence[str]) -> tuple[str, ...]:
         """The requested columns this row does **not** publish, in the order asked for.
 
         Empty means "eligible", and empty is also what an empty :attr:`provides` returns for any
@@ -288,9 +288,9 @@ class Registry:
     """
 
     def __init__(self) -> None:
-        self._specs: Dict[str, SourceSpec] = {}
-        self._capabilities: Dict[str, List[str]] = {}
-        self._unavailable: Dict[str, str] = {}
+        self._specs: dict[str, SourceSpec] = {}
+        self._capabilities: dict[str, list[str]] = {}
+        self._unavailable: dict[str, str] = {}
 
     # -- construction ----------------------------------------------------- #
 
@@ -342,7 +342,7 @@ class Registry:
 
     # -- reading ---------------------------------------------------------- #
 
-    def specs_for(self, capability: str) -> Tuple[SourceSpec, ...]:
+    def specs_for(self, capability: str) -> tuple[SourceSpec, ...]:
         """The sources for one capability, in the registry's declared order.
 
         Empty for a capability nobody registered and for a capability registered as unavailable —
@@ -352,15 +352,15 @@ class Registry:
         """
         return tuple(self._specs[name] for name in self._capabilities.get(capability, ()))
 
-    def names_for(self, capability: str) -> Tuple[str, ...]:
+    def names_for(self, capability: str) -> tuple[str, ...]:
         """Provider names for one capability, in order, without building the specs."""
         return tuple(self._capabilities.get(capability, ()))
 
-    def capabilities(self) -> Tuple[str, ...]:
+    def capabilities(self) -> tuple[str, ...]:
         """Every capability with a provider, in first-registration order."""
         return tuple(self._capabilities)
 
-    def unavailable_capabilities(self) -> Tuple[str, ...]:
+    def unavailable_capabilities(self) -> tuple[str, ...]:
         """Every capability nobody can serve, with a measured reason."""
         return tuple(self._unavailable)
 
@@ -387,26 +387,26 @@ class Registry:
         names = self._capabilities.get(capability, ())
         return len(names) == 1 and self._specs[names[0]].upstream_only
 
-    def unavailable_reason(self, capability: str) -> Optional[str]:
+    def unavailable_reason(self, capability: str) -> str | None:
         """The measured reason this capability has no provider, or ``None`` if it has one."""
         return self._unavailable.get(capability)
 
-    def source(self, name: str) -> Optional[SourceSpec]:
+    def source(self, name: str) -> SourceSpec | None:
         """One spec by name, for a caller who wants to read a note."""
         return self._specs.get(name)
 
-    def all_specs(self) -> Tuple[SourceSpec, ...]:
+    def all_specs(self) -> tuple[SourceSpec, ...]:
         """Every registered source, in registration order."""
         return tuple(self._specs.values())
 
-    def by_module(self) -> Dict[str, Tuple[str, ...]]:
+    def by_module(self) -> dict[str, tuple[str, ...]]:
         """Module name -> the sources that import it, for the isolation tests to read.
 
         Exposed because a caller (and the isolation test that guards this layer) needs to know
         *which* modules a resolution would reach without performing one. Every value is a string;
         nothing here imports anything.
         """
-        grouped: Dict[str, List[str]] = {}
+        grouped: dict[str, list[str]] = {}
         for spec in self._specs.values():
             if spec.module:
                 grouped.setdefault(spec.module, []).append(spec.name)
@@ -445,7 +445,7 @@ class Registry:
         single-source capabilities visible. Deliberately terse: a report nobody reads is not a
         report.
         """
-        lines: List[str] = []
+        lines: list[str] = []
         for capability in self._capabilities:
             specs = self.specs_for(capability)
             bases = sorted({b.value for spec in specs for b in spec.bases})
@@ -490,7 +490,7 @@ class Registry:
 #: Each of the four is refused *by the module that owns the data* with a typed error, so this table
 #: is recording a decision those modules already made, not inventing one. Where the refusal is
 #: enforced upstream, the capability has no provider here and the cascade never runs.
-UNAVAILABLE: Tuple[Tuple[str, str], ...] = (
+UNAVAILABLE: tuple[tuple[str, str], ...] = (
     (
         "tri_index_return",
         "NSE publishes total-return index levels for a small set of indices and not for the "

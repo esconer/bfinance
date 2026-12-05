@@ -6,11 +6,10 @@ import asyncio
 import random
 import threading
 import time
-from typing import Dict
 from urllib.parse import urlsplit
 
 _LOCK = threading.Lock()
-_NEXT_ALLOWED: Dict[str, float] = {}
+_NEXT_ALLOWED: dict[str, float] = {}
 
 
 def host_key(url_or_host: str) -> str:

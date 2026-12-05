@@ -2,14 +2,16 @@
 Agent Function Calling & Tool Specifications for OpenAI, Gemini, Anthropic, LangChain, and LiteLLM.
 """
 
-from typing import Any, Dict, List
 import datetime
 import json
 import math
+from typing import Any
+
 import numpy as np
 import pandas as pd
-from bfinance.ticker import Ticker
+
 from bfinance.screens import screens
+from bfinance.ticker import Ticker
 
 
 def _sanitize_non_finite(obj: Any) -> Any:
@@ -47,7 +49,7 @@ class BFinanceAITools:
     """
 
     @classmethod
-    def get_openai_tools(cls) -> List[Dict[str, Any]]:
+    def get_openai_tools(cls) -> list[dict[str, Any]]:
         """
         Return OpenAI / Gemini / LiteLLM function calling schemas.
         """
@@ -101,7 +103,7 @@ class BFinanceAITools:
         ]
 
     @classmethod
-    def execute_tool(cls, name: str, arguments: Dict[str, Any]) -> str:
+    def execute_tool(cls, name: str, arguments: dict[str, Any]) -> str:
         """
         Execute an AI tool call and return serialized string output.
         """

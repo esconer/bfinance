@@ -3,7 +3,6 @@ Symbol normalization and exchange resolution utilities for Indian equities.
 """
 
 import re
-from typing import Tuple
 
 
 def normalize_symbol(symbol: str) -> str:
@@ -20,7 +19,7 @@ def normalize_symbol(symbol: str) -> str:
     return cleaned
 
 
-def resolve_exchange_and_symbol(ticker: str) -> Tuple[str, str]:
+def resolve_exchange_and_symbol(ticker: str) -> tuple[str, str]:
     """
     Resolve exchange ('NSE' or 'BSE') and clean base symbol.
     Defaults to 'NSE' unless explicitly marked .BO / .BSE or if ticker is numeric (BSE scrip).

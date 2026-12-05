@@ -16,7 +16,7 @@ import os
 import random
 from contextlib import asynccontextmanager
 from datetime import date, datetime
-from typing import Any, AsyncIterator, List, Optional, Tuple, Union
+from typing import Any, AsyncIterator, Union
 from urllib.parse import quote
 
 import httpx
@@ -24,7 +24,11 @@ import numpy as np
 import pandas as pd
 
 from bfinance.utils.async_bridge import run_async
-from bfinance.utils.exceptions import RateLimitExceededError, TickerNotFoundError, UpstreamServiceError
+from bfinance.utils.exceptions import (
+    RateLimitExceededError,
+    TickerNotFoundError,
+    UpstreamServiceError,
+)
 from bfinance.utils.http import LoopClientPool
 from bfinance.utils.pacing import pace_host_async
 
@@ -34,7 +38,7 @@ BASE_URL = "https://api.upstox.com"
 PROVENANCE = "upstox_v3_historical"
 PRICE_BASIS = "split_adjusted"
 DEMERGER_APPLIED = False
-COLUMNS: Tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
+COLUMNS: tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
 _MIN_DATE = date(2000, 1, 1)
 _MAX_WINDOW_YEARS = 10
 
@@ -49,7 +53,7 @@ def _coerce_date(value: Union[str, date, datetime, pd.Timestamp]) -> date:
     return pd.Timestamp(value).date()
 
 
-def _extract_upstox_error(resp: httpx.Response) -> Tuple[Optional[str], str]:
+def _extract_upstox_error(resp: httpx.Response) -> tuple[str | None, str]:
     """Extract (errorCode, message) from an Upstox JSON error payload."""
     try:
         payload = resp.json()
@@ -67,7 +71,7 @@ def _extract_upstox_error(resp: httpx.Response) -> Tuple[Optional[str], str]:
     return (None, resp.text[:200] if resp.text else f"HTTP {resp.status_code}")
 
 
-async def _resolve_isin_async(symbol: str, explicit_isin: Optional[str] = None) -> str:
+async def _resolve_isin_async(symbol: str, explicit_isin: str | None = None) -> str:
     if explicit_isin and str(explicit_isin).strip().upper().startswith(("INE", "INF")):
         return str(explicit_isin).strip().upper()
     clean = str(symbol).strip().upper()
@@ -93,7 +97,7 @@ async def _resolve_isin_async(symbol: str, explicit_isin: Optional[str] = None) 
     )
 
 
-def _resolve_isin(symbol: str, explicit_isin: Optional[str] = None) -> str:
+def _resolve_isin(symbol: str, explicit_isin: str | None = None) -> str:
     """Sync compatibility shim for legacy callers; the async path uses _resolve_isin_async."""
     return run_async(_resolve_isin_async(symbol, explicit_isin=explicit_isin))
 
@@ -107,9 +111,9 @@ class UpstoxClient:
         timeout: float = 20.0,
         min_request_interval_ms: float = 150.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
-        token: Optional[str] = None,
-        transport: Optional[httpx.AsyncBaseTransport] = None,
+        proxy: str | None = None,
+        token: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.timeout = timeout
         self.min_request_interval_ms = min_request_interval_ms
@@ -138,9 +142,9 @@ class UpstoxClient:
         symbol: str,
         *,
         start: Union[str, date, datetime] = "2010-01-01",
-        end: Optional[Union[str, date, datetime]] = None,
+        end: Union[str, date, datetime] | None = None,
         exchange: str = "NSE",
-        isin: Optional[str] = None,
+        isin: str | None = None,
     ) -> pd.DataFrame:
         resolved_isin = await _resolve_isin_async(symbol, explicit_isin=isin)
         segment = "BSE_EQ" if exchange.strip().upper() == "BSE" else "NSE_EQ"
@@ -150,7 +154,7 @@ class UpstoxClient:
         if end_dt < start_dt:
             raise ValueError(f"end={end_dt} is before start={start_dt}")
 
-        frames: List[pd.DataFrame] = []
+        frames: list[pd.DataFrame] = []
         cur_start = start_dt
         headers = self._headers()
         async with self._session() as client:
@@ -160,8 +164,8 @@ class UpstoxClient:
                     f"{BASE_URL}/v3/historical-candle/{instrument_key}/days/1/"
                     f"{win_end:%Y-%m-%d}/{cur_start:%Y-%m-%d}"
                 )
-                resp: Optional[httpx.Response] = None
-                last_exc: Optional[Exception] = None
+                resp: httpx.Response | None = None
+                last_exc: Exception | None = None
                 for attempt in range(self.max_retries):
                     await pace_host_async(BASE_URL, self.min_request_interval_ms)
                     try:
@@ -267,16 +271,16 @@ class UpstoxClient:
         return run_async(self.price_history_async(symbol, **kwargs))
 
 
-_DEFAULT_CLIENT: Optional[UpstoxClient] = None
+_DEFAULT_CLIENT: UpstoxClient | None = None
 
 
 def price_history(
     symbol: str,
     *,
     start: Union[str, date, datetime] = "2010-01-01",
-    end: Optional[Union[str, date, datetime]] = None,
+    end: Union[str, date, datetime] | None = None,
     exchange: str = "NSE",
-    isin: Optional[str] = None,
+    isin: str | None = None,
 ) -> pd.DataFrame:
     global _DEFAULT_CLIENT
     if _DEFAULT_CLIENT is None:

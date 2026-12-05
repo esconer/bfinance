@@ -7,13 +7,13 @@ import atexit
 import concurrent.futures
 import contextvars
 import threading
-from typing import Coroutine, Optional, TypeVar
+from typing import Coroutine, TypeVar
 
 T = TypeVar("T")
 
 _MAX_WORKERS = 4
 _EXECUTOR_LOCK = threading.Lock()
-_EXECUTOR: Optional[concurrent.futures.ThreadPoolExecutor] = None
+_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
 
 
 def _shutdown_executor() -> None:

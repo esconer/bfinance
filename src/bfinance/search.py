@@ -41,7 +41,7 @@ No cache, no session, no new transport: one :class:`MarketLensClient` is constru
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from .nse.marketlens import MarketLensClient
 
@@ -107,7 +107,7 @@ class Search:
         *,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
     ) -> None:
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a non-empty string")
@@ -123,8 +123,8 @@ class Search:
         self._client = MarketLensClient(
             timeout=timeout, max_retries=max_retries, proxy=proxy
         )
-        self._quotes: List[Dict[str, Any]] = []
-        self._all: Dict[str, List[Dict[str, Any]]] = {"quotes": self._quotes}
+        self._quotes: list[dict[str, Any]] = []
+        self._all: dict[str, list[dict[str, Any]]] = {"quotes": self._quotes}
         self._search()
 
     def _search(self) -> "Search":
@@ -135,7 +135,7 @@ class Search:
         return self
 
     @property
-    def quotes(self) -> List[Dict[str, Any]]:
+    def quotes(self) -> list[dict[str, Any]]:
         """The matched rows as a list of dicts, in the vendor's ranking order.
 
         Empty when the index has no equity match, including for every index/ETF query.
@@ -143,6 +143,6 @@ class Search:
         return self._quotes
 
     @property
-    def all(self) -> Dict[str, List[Dict[str, Any]]]:
+    def all(self) -> dict[str, list[dict[str, Any]]]:
         """yfinance-compatible result dict: ``{"quotes": [...]}``, holding the same list."""
         return self._all

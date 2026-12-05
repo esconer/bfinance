@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Iterator, Literal, Optional, Union
+from typing import Iterator, Literal, Union
 
 Policy = Literal["lake_first", "lake_only", "live_only"]
 VALID_POLICIES = ("lake_first", "lake_only", "live_only")
@@ -20,16 +20,16 @@ DEFAULT_LAKE_URL = (
 
 @dataclass(frozen=True)
 class RuntimeConfig:
-    lake_dir: Optional[Path] = None
-    lake_url: Optional[str] = DEFAULT_LAKE_URL
+    lake_dir: Path | None = None
+    lake_url: str | None = DEFAULT_LAKE_URL
     policy: Policy = "lake_first"
-    token: Optional[str] = None
+    token: str | None = None
     max_live_bhavcopy_days: int = 10
 
 
 _LOCK = threading.Lock()
-_CONFIG: Optional[RuntimeConfig] = None
-_POLICY_OVERRIDE: contextvars.ContextVar[Optional[Policy]] = contextvars.ContextVar(
+_CONFIG: RuntimeConfig | None = None
+_POLICY_OVERRIDE: contextvars.ContextVar[Policy | None] = contextvars.ContextVar(
     "bfinance_policy_override", default=None
 )
 
@@ -91,10 +91,10 @@ def policy(mode: Policy) -> Iterator[RuntimeConfig]:
 
 def configure(
     *,
-    lake_dir: Optional[Union[str, Path]] = None,
-    lake_url: Optional[str] = DEFAULT_LAKE_URL,
+    lake_dir: Union[str, Path] | None = None,
+    lake_url: str | None = DEFAULT_LAKE_URL,
     policy: Policy = "lake_first",
-    token: Optional[str] = None,
+    token: str | None = None,
     max_live_bhavcopy_days: int = 10,
 ) -> RuntimeConfig:
     """Configure bfinance's data-lake location and source-routing policy."""

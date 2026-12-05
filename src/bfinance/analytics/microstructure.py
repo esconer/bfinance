@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import datetime
 import math
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -25,7 +25,7 @@ _COL_DELIVERY = ("DeliverableQty", "DeliveryQty", "deliverable_qty")
 _COL_DELIVERY_PCT = ("DeliveryPct", "Delivery_Pct", "delivery_pct")
 
 
-def _find_col(df: Any, candidates: Sequence[str]) -> Optional[str]:
+def _find_col(df: Any, candidates: Sequence[str]) -> str | None:
     if not isinstance(df, pd.DataFrame) or df.empty:
         return None
     lookup = {str(c).lower(): str(c) for c in df.columns}
@@ -36,7 +36,7 @@ def _find_col(df: Any, candidates: Sequence[str]) -> Optional[str]:
     return None
 
 
-def _turnover_inr(df: pd.DataFrame) -> Optional[pd.Series]:
+def _turnover_inr(df: pd.DataFrame) -> pd.Series | None:
     """Session traded value in INR from TurnoverValue (preferred) or Close * Volume."""
     tv_col = _find_col(df, _COL_TURNOVER)
     if tv_col is not None:
@@ -86,7 +86,7 @@ def compute_amihud_illiquidity(
     *,
     window: int = 60,
     min_obs: int = 20,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Compute Amihud (2002) illiquidity ratio over the trailing ``window`` trading sessions:
         ILLIQ = mean(|r_t| / Turnover_Cr_t)   (units: absolute return per Rs 1 Cr traded)
@@ -96,7 +96,7 @@ def compute_amihud_illiquidity(
     """
     if window < 2 or min_obs < 1:
         raise ValueError("window must be >= 2 and min_obs >= 1")
-    result: Dict[str, Any] = {
+    result: dict[str, Any] = {
         "amihud_per_cr": None,
         "amihud_bps_per_cr": None,
         "median_daily_turnover_cr": None,
@@ -142,8 +142,8 @@ def compute_days_to_liquidate(
     *,
     participation_rate: float = 0.10,
     window: int = 20,
-    min_obs: Optional[int] = None,
-) -> Dict[str, Any]:
+    min_obs: int | None = None,
+) -> dict[str, Any]:
     """
     Compute Days-To-Liquidate (DTL) from trailing median daily traded value (ADV):
         DTL = position_value_inr / (ADV_inr * participation_rate)
@@ -167,7 +167,7 @@ def compute_days_to_liquidate(
         raise ValueError(f"window must be >= 1, got {window!r}")
     req_obs = min_obs if min_obs is not None else min(window, max(5, window // 2))
 
-    out: Dict[str, Any] = {
+    out: dict[str, Any] = {
         "position_value_inr": float(position_value_inr),
         "adv_inr": None,
         "adv_cr": None,
@@ -224,8 +224,8 @@ def compute_delivery_anomalies_from_frames(
     if window < 2:
         raise ValueError("window must be >= 2")
 
-    rows: List[Dict[str, Any]] = []
-    skipped: Dict[str, str] = {}
+    rows: list[dict[str, Any]] = []
+    skipped: dict[str, str] = {}
     for sym, frame in frames_by_symbol.items():
         if not isinstance(frame, pd.DataFrame) or frame.empty:
             skipped[sym] = "empty frame"
@@ -261,7 +261,7 @@ def compute_delivery_anomalies_from_frames(
 
         z_score = (latest_pct - mean_pct) / std_pct
         c_col = _find_col(df, _COL_CLOSE)
-        ret_1d: Optional[float] = None
+        ret_1d: float | None = None
         if c_col is not None and len(df) >= 2:
             closes = pd.to_numeric(df[c_col], errors="coerce").dropna()
             if len(closes) >= 2 and closes.iloc[-2] > 0:
@@ -302,7 +302,7 @@ def compute_portfolio_liquidity_limits(
     participation_rate: float = 0.10,
     max_days: float = 5.0,
     window: int = 20,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Portfolio-level liquidity stress & position-sizing limit report.
 
@@ -328,15 +328,15 @@ def compute_portfolio_liquidity_limits(
         if isinstance(val, bool) or not math.isfinite(float(val)):
             raise ValueError(f"holdings_inr[{raw_sym!r}] must be finite, got {val!r}")
 
-    positions: List[Dict[str, Any]] = []
-    unmeasured: Dict[str, str] = {}
+    positions: list[dict[str, Any]] = []
+    unmeasured: dict[str, str] = {}
     total_portfolio_inr = sum(max(0.0, float(v)) for v in holdings_inr.values())
     measured_inr = 0.0
     weighted_dtl_num = 0.0
     liq_1d_inr = 0.0
     liq_5d_inr = 0.0
     liq_10d_inr = 0.0
-    breaches: List[str] = []
+    breaches: list[str] = []
 
     for raw_sym, val in holdings_inr.items():
         sym = str(raw_sym).upper()
@@ -429,11 +429,11 @@ def compute_portfolio_liquidity_limits(
 def build_ai_context_india(
     symbol: str,
     *,
-    lake: Optional[Any] = None,
-    position_value_inr: Optional[float] = None,
-    as_of: Optional[Any] = None,
+    lake: Any | None = None,
+    position_value_inr: float | None = None,
+    as_of: Any | None = None,
     include_live_qualitative: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """
     Build a strict-JSON, token-dense Indian equity dossier for AI/LLM agents from Lake data
     (prices, microstructure, Ind-AS XBRL fundamentals, shareholding & pledge, insider PIT,
@@ -443,11 +443,11 @@ def build_ai_context_india(
 
     client = lake if lake is not None else default_lake()
     ident = client.resolve(symbol)
-    omitted: List[str] = []
+    omitted: list[str] = []
 
     hist = client.history(ident.symbol, end=as_of, mode="total_return")
-    price_summary: Dict[str, Any] = {}
-    micro: Dict[str, Any] = {}
+    price_summary: dict[str, Any] = {}
+    micro: dict[str, Any] = {}
     if hist is not None and not hist.empty:
         c_col = _find_col(hist, _COL_CLOSE)
         if c_col is not None:
@@ -480,8 +480,8 @@ def build_ai_context_india(
     else:
         omitted.append("price_history: no bars in Lake")
 
-    fundamentals_rows: List[Dict[str, Any]] = []
-    banking_metrics: Dict[str, Any] = {}
+    fundamentals_rows: list[dict[str, Any]] = []
+    banking_metrics: dict[str, Any] = {}
     try:
         fdf = client.fundamentals(ident.symbol, as_of=as_of)
         if not fdf.empty:
@@ -493,7 +493,7 @@ def build_ai_context_india(
     except Exception as exc:
         omitted.append(f"fundamentals: {exc}")
 
-    shp_rows: List[Dict[str, Any]] = []
+    shp_rows: list[dict[str, Any]] = []
     try:
         sdf = client.shareholding(ident.symbol)
         if not sdf.empty:
@@ -503,7 +503,7 @@ def build_ai_context_india(
     except Exception as exc:
         omitted.append(f"shareholding: {exc}")
 
-    insider_rows: List[Dict[str, Any]] = []
+    insider_rows: list[dict[str, Any]] = []
     try:
         idf = client.insider_trades(ident.symbol, end=as_of)
         if not idf.empty:
@@ -511,7 +511,7 @@ def build_ai_context_india(
     except Exception as exc:
         omitted.append(f"insider_trades: {exc}")
 
-    actions_rows: List[Dict[str, Any]] = []
+    actions_rows: list[dict[str, Any]] = []
     try:
         adf = client.corporate_actions(ident.symbol, include_non_adjusting=True)
         if not adf.empty:
@@ -519,7 +519,7 @@ def build_ai_context_india(
     except Exception as exc:
         omitted.append(f"corporate_actions: {exc}")
 
-    qualitative: Dict[str, Any] = {}
+    qualitative: dict[str, Any] = {}
     if include_live_qualitative:
         from bfinance.config import get_config
         if get_config().policy == "lake_only":

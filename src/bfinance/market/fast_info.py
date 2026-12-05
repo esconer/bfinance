@@ -8,8 +8,8 @@ is what makes ``dict(ticker.fast_info)`` work as it does in yfinance 1.7.0. The 
 below, and ``__getitem__`` refuses a key that is not in it.
 """
 
-from typing import Any, Iterator, Optional
-from bfinance.models.company import CompanyProfile
+from typing import Any, Iterator
+
 from bfinance.market.quotes import (
     average_volume,
     fractional_change_from_history,
@@ -17,7 +17,7 @@ from bfinance.market.quotes import (
     previous_close_from_history,
     resolve_exchange,
 )
-
+from bfinance.models.company import CompanyProfile
 
 #: The mapping's keys, in ``to_dict()`` order, and the single source of truth for it.
 #: A property that is not listed here is not part of the mapping -- that is the declared
@@ -54,11 +54,11 @@ class FastInfo:
     Matches yfinance `ticker.fast_info` attributes.
     """
 
-    def __init__(self, profile: CompanyProfile, latest_price: Optional[float] = None,
+    def __init__(self, profile: CompanyProfile, latest_price: float | None = None,
                  history: Any = None):
         self._profile = profile
         self._r = profile.ratios
-        self._cmp: Optional[float] = (
+        self._cmp: float | None = (
             self._r.current_price if self._r.current_price is not None else latest_price
         )
         # Already-fetched chart/history series; no extra network fan-out.
@@ -94,16 +94,16 @@ class FastInfo:
         return "EQUITY"
 
     @property
-    def last_price(self) -> Optional[float]:
+    def last_price(self) -> float | None:
         return self._cmp
 
     @property
-    def regular_market_price(self) -> Optional[float]:
+    def regular_market_price(self) -> float | None:
         """yfinance alias for last_price (finengine reads this as fallback)."""
         return self._cmp
 
     @property
-    def last_volume(self) -> Optional[int]:
+    def last_volume(self) -> int | None:
         # Volume only from DataFrame history; None otherwise (honestly unavailable).
         try:
             import pandas as pd
@@ -117,29 +117,29 @@ class FastInfo:
             return None
 
     @property
-    def previous_close(self) -> Optional[float]:
+    def previous_close(self) -> float | None:
         if self._history is None:
             return None
         return previous_close_from_history(self._history)
 
     @property
-    def regular_market_previous_close(self) -> Optional[float]:
+    def regular_market_previous_close(self) -> float | None:
         """yfinance's name for :attr:`previous_close`; same number, same source."""
         return self.previous_close
 
     @property
-    def open(self) -> Optional[float]:
+    def open(self) -> float | None:
         return None  # intraday unavailable from EOD history
 
     @property
-    def day_high(self) -> Optional[float]:
+    def day_high(self) -> float | None:
         return None  # intraday unavailable from EOD history
 
     @property
-    def day_low(self) -> Optional[float]:
+    def day_low(self) -> float | None:
         return None  # intraday unavailable from EOD history
 
-    def _history_extrema(self, primary_col: str, mode: str) -> Optional[float]:
+    def _history_extrema(self, primary_col: str, mode: str) -> float | None:
         try:
             import pandas as pd
 
@@ -160,40 +160,40 @@ class FastInfo:
             return None
 
     @property
-    def year_high(self) -> Optional[float]:
+    def year_high(self) -> float | None:
         if self._r.high_52w is not None:
             return self._r.high_52w
         return self._history_extrema("High", "max")
 
     @property
-    def year_low(self) -> Optional[float]:
+    def year_low(self) -> float | None:
         if self._r.low_52w is not None:
             return self._r.low_52w
         return self._history_extrema("Low", "min")
 
     @property
-    def market_cap(self) -> Optional[float]:
+    def market_cap(self) -> float | None:
         return (self._r.market_cap * 1e7) if self._r.market_cap else None
 
     @property
-    def shares(self) -> Optional[int]:
+    def shares(self) -> int | None:
         mcap = self.market_cap
         return int(mcap / self._cmp) if (mcap and self._cmp is not None and self._cmp > 0) else None
 
     @property
-    def fifty_day_average(self) -> Optional[float]:
+    def fifty_day_average(self) -> float | None:
         if self._history is None:
             return None
         return moving_average(self._history, 50)
 
     @property
-    def two_hundred_day_average(self) -> Optional[float]:
+    def two_hundred_day_average(self) -> float | None:
         if self._history is None:
             return None
         return moving_average(self._history, 200)
 
     @property
-    def ten_day_average_volume(self) -> Optional[int]:
+    def ten_day_average_volume(self) -> int | None:
         """Mean of the last 10 daily Volume bars; None when the frame has fewer than 10.
 
         yfinance's ``ten_day_average_volume``, computed off the already-fetched frame (no
@@ -202,7 +202,7 @@ class FastInfo:
         return average_volume(self._history, 10)
 
     @property
-    def three_month_average_volume(self) -> Optional[int]:
+    def three_month_average_volume(self) -> int | None:
         """Mean of the last 63 daily Volume bars; None when the frame has fewer than 63.
 
         ``3mo`` is 63 **trading** bars here, not 63 calendar days: the frame is daily OHLCV
@@ -211,7 +211,7 @@ class FastInfo:
         return average_volume(self._history, 63)
 
     @property
-    def year_change(self) -> Optional[float]:
+    def year_change(self) -> float | None:
         """Fractional change from the **earliest close in the supplied frame** to the latest.
 
         Same basis as yfinance 1.7.0 (measured in ``scrapers/quote.py:474-476``:

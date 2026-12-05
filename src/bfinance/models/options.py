@@ -2,9 +2,10 @@
 Options chain and derivatives data models matching yfinance.
 """
 
-from typing import NamedTuple, Optional
-from pydantic import BaseModel
+from typing import NamedTuple
+
 import pandas as pd
+from pydantic import BaseModel
 
 
 class OptionContract(BaseModel):
@@ -12,14 +13,14 @@ class OptionContract(BaseModel):
     contractSymbol: str
     strike: float
     lastPrice: float
-    bid: Optional[float] = None
-    ask: Optional[float] = None
-    change: Optional[float] = None
-    percentChange: Optional[float] = None
-    volume: Optional[int] = None
-    openInterest: Optional[int] = None
-    impliedVolatility: Optional[float] = None
-    inTheMoney: Optional[bool] = None
+    bid: float | None = None
+    ask: float | None = None
+    change: float | None = None
+    percentChange: float | None = None
+    volume: int | None = None
+    openInterest: int | None = None
+    impliedVolatility: float | None = None
+    inTheMoney: bool | None = None
     contractSize: str = "REGULAR"
     currency: str = "INR"
 

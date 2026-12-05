@@ -1,17 +1,34 @@
-"""Per-event-loop keep-alive httpx client pool and HTTP payload helpers."""
+"""Per-event-loop keep-alive httpx client pool, circuit breaker, and HTTP payload helpers."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import threading
+import time
 import weakref
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Callable, Optional
+from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
+from .exceptions import UpstreamServiceError
+
 logger = logging.getLogger("bfinance")
+
+__all__ = [
+    "CircuitBreakerOpenError",
+    "HostCircuitBreaker",
+    "LoopClientPool",
+    "compute_jittered_backoff",
+    "get_default_circuit_breaker",
+    "is_html_holiday_payload",
+    "is_html_payload",
+]
 
 _ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
 _HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
@@ -67,6 +84,173 @@ _HOLIDAY_HTML_MARKERS = (
 # cleanly on the owning loop even if the pool object went out of scope first.
 _LOOP_CLIENTS_LOCK = threading.Lock()
 _LOOP_CLIENTS: Any = weakref.WeakKeyDictionary()
+
+
+class CircuitBreakerOpenError(UpstreamServiceError):
+    """Raised when a host's circuit breaker is open and fast-failing requests."""
+
+    def __init__(
+        self,
+        host: str,
+        retry_after: float | None = None,
+        message: str | None = None,
+    ) -> None:
+        self.host = host
+        self.retry_after = retry_after
+        if message is None:
+            if retry_after is not None:
+                message = (
+                    f"Circuit breaker is open for host '{host}' "
+                    f"(retry after {retry_after:.1f}s)."
+                )
+            else:
+                message = f"Circuit breaker is open for host '{host}'."
+        super().__init__(message)
+
+
+def compute_jittered_backoff(attempt: int, base: float = 0.5, cap: float = 15.0) -> float:
+    """Return full-jitter exponential backoff delay in seconds.
+
+    Bounds the delay strictly to ``[0.0, min(cap, base * 2**max(0, attempt))]``.
+    """
+    if base <= 0.0 or cap <= 0.0:
+        return 0.0
+    exp_attempt = max(0, int(attempt))
+    ceiling = min(float(cap), float(base) * (2**exp_attempt))
+    return random.uniform(0.0, ceiling)
+
+
+def _normalize_host(host: str) -> str:
+    raw = (host or "").strip()
+    if "://" in raw:
+        parsed = urlparse(raw)
+        if parsed.hostname:
+            return parsed.hostname.lower()
+    return raw.lower()
+
+
+@dataclass
+class _HostState:
+    state: str = "closed"
+    failures: int = 0
+    opened_at: float | None = None
+    half_open_in_flight: bool = False
+
+
+class HostCircuitBreaker:
+    """Thread-safe per-host circuit breaker (``closed`` / ``open`` / ``half_open``).
+
+    Tracks consecutive failures independently per host. Once a host reaches
+    ``failure_threshold`` failures, it transitions to ``open`` for
+    ``recovery_timeout`` seconds. After the recovery window elapses, a single
+    probe request is allowed in ``half_open`` state; a success closes the
+    circuit, while a failure immediately re-opens it.
+    """
+
+    def __init__(
+        self,
+        failure_threshold: int = 5,
+        recovery_timeout: float = 30.0,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if failure_threshold < 1:
+            raise ValueError("failure_threshold must be >= 1")
+        if recovery_timeout < 0.0:
+            raise ValueError("recovery_timeout must be >= 0.0")
+        self.failure_threshold = int(failure_threshold)
+        self.recovery_timeout = float(recovery_timeout)
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._hosts: dict[str, _HostState] = {}
+
+    def allow_request(self, host: str) -> bool:
+        """Return True if a request to ``host`` is permitted under current circuit state."""
+        key = _normalize_host(host)
+        now = self._clock()
+        with self._lock:
+            entry = self._hosts.get(key)
+            if entry is None or entry.state == "closed":
+                return True
+            if entry.state == "open":
+                opened_at = entry.opened_at if entry.opened_at is not None else now
+                if now - opened_at >= self.recovery_timeout:
+                    entry.state = "half_open"
+                    entry.half_open_in_flight = True
+                    return True
+                return False
+            # half_open: allow a single probe at a time to prevent thundering herds
+            if not entry.half_open_in_flight:
+                entry.half_open_in_flight = True
+                return True
+            return False
+
+    def record_success(self, host: str) -> None:
+        """Record a successful response for ``host`` and close its circuit."""
+        key = _normalize_host(host)
+        with self._lock:
+            entry = self._hosts.get(key)
+            if entry is None:
+                entry = _HostState()
+                self._hosts[key] = entry
+            entry.state = "closed"
+            entry.failures = 0
+            entry.opened_at = None
+            entry.half_open_in_flight = False
+
+    def record_failure(self, host: str) -> None:
+        """Record a failure for ``host``, opening the circuit once threshold is met."""
+        key = _normalize_host(host)
+        now = self._clock()
+        with self._lock:
+            entry = self._hosts.get(key)
+            if entry is None:
+                entry = _HostState()
+                self._hosts[key] = entry
+            entry.failures += 1
+            if entry.state == "half_open" or entry.failures >= self.failure_threshold:
+                entry.state = "open"
+                entry.opened_at = now
+                entry.half_open_in_flight = False
+
+    def reset(self, host: str | None = None) -> None:
+        """Reset circuit state for ``host``, or all hosts when ``host`` is None."""
+        with self._lock:
+            if host is None:
+                self._hosts.clear()
+            else:
+                self._hosts.pop(_normalize_host(host), None)
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        """Return a thread-safe snapshot of all tracked host circuit states."""
+        now = self._clock()
+        with self._lock:
+            result: dict[str, dict[str, Any]] = {}
+            for key, entry in self._hosts.items():
+                retry_after = 0.0
+                if entry.state == "open" and entry.opened_at is not None:
+                    retry_after = max(0.0, self.recovery_timeout - (now - entry.opened_at))
+                result[key] = {
+                    "state": entry.state,
+                    "failures": entry.failures,
+                    "opened_at": entry.opened_at,
+                    "retry_after": retry_after,
+                }
+            return result
+
+
+_DEFAULT_BREAKER_LOCK = threading.Lock()
+_DEFAULT_BREAKER: HostCircuitBreaker | None = None
+
+
+def get_default_circuit_breaker() -> HostCircuitBreaker:
+    """Return the process-wide default :class:`HostCircuitBreaker` singleton."""
+    global _DEFAULT_BREAKER
+    if _DEFAULT_BREAKER is None:
+        with _DEFAULT_BREAKER_LOCK:
+            if _DEFAULT_BREAKER is None:
+                _DEFAULT_BREAKER = HostCircuitBreaker()
+    return _DEFAULT_BREAKER
 
 
 def is_html_payload(payload: bytes, content_type: str = "") -> bool:
@@ -154,10 +338,10 @@ class LoopClientPool:
         self,
         *,
         timeout: float = 20.0,
-        proxy: Optional[str] = None,
-        transport: Optional[httpx.AsyncBaseTransport] = None,
+        proxy: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
         follow_redirects: bool = True,
-        client_factory: Optional[Callable[..., httpx.AsyncClient]] = None,
+        client_factory: Callable[..., httpx.AsyncClient] | None = None,
     ) -> None:
         self.timeout = timeout
         self.proxy = proxy
@@ -181,7 +365,7 @@ class LoopClientPool:
 
     def _acquire(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
-        created_client: Optional[httpx.AsyncClient] = None
+        created_client: httpx.AsyncClient | None = None
         with self._lock:
             session = self._sessions.get(loop)
             if session is None or session.client.is_closed:
@@ -196,7 +380,7 @@ class LoopClientPool:
 
     async def _release(self, client: httpx.AsyncClient) -> None:
         loop = asyncio.get_running_loop()
-        stale: Optional[httpx.AsyncClient] = None
+        stale: httpx.AsyncClient | None = None
         with self._lock:
             session = self._sessions.get(loop)
             if session is not None and session.client is client:
@@ -213,7 +397,7 @@ class LoopClientPool:
                     logger.debug("http pool close failed (%s); discarded", exc)
 
     async def _close_for_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        stale: Optional[httpx.AsyncClient] = None
+        stale: httpx.AsyncClient | None = None
         with self._lock:
             session = self._sessions.pop(loop, None)
             if session is not None:

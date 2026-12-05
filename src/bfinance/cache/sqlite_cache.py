@@ -10,12 +10,12 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, NamedTuple
 
 logger = logging.getLogger("bfinance")
 
 _LOCK_REGISTRY_GUARD = threading.Lock()
-_PATH_LOCKS: Dict[str, threading.Lock] = {}
+_PATH_LOCKS: dict[str, threading.Lock] = {}
 
 
 def _lock_for_path(db_path: str) -> threading.Lock:
@@ -98,7 +98,7 @@ class SQLiteCache:
     overhead and :meth:`close` cleanly closes every connection from any thread.
     """
 
-    def __init__(self, db_path: Optional[str] = None, default_ttl_hours: float = 24.0):
+    def __init__(self, db_path: str | None = None, default_ttl_hours: float = 24.0):
         if db_path is None:
             env_home = os.environ.get("BFINANCE_HOME")
             home_dir = Path(env_home).expanduser() if env_home else (Path.home() / ".bfinance")
@@ -111,8 +111,8 @@ class SQLiteCache:
         self._is_memory = self.db_path == ":memory:"
         self._lock = _lock_for_path(self.db_path)
         self._local = threading.local()
-        self._memory_conn: Optional[sqlite3.Connection] = None
-        self._conns: List[sqlite3.Connection] = []
+        self._memory_conn: sqlite3.Connection | None = None
+        self._conns: list[sqlite3.Connection] = []
         self._init_db()
 
     @staticmethod
@@ -146,7 +146,7 @@ class SQLiteCache:
                 self._ensure_schema(conn)
                 self._memory_conn = conn
             return self._memory_conn
-        conn: Optional[sqlite3.Connection] = getattr(self._local, "conn", None)
+        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
         if conn is None:
             conn = _connect(self.db_path)
             self._local.conn = conn
@@ -189,7 +189,7 @@ class SQLiteCache:
             if not self._is_memory:
                 self._ensure_schema(conn)
 
-    def get(self, cache_key: str) -> Optional[Any]:
+    def get(self, cache_key: str) -> Any | None:
         """Retrieve unexpired cached payload, or ``None``.
 
         ``None`` stands for three different outcomes -- no row, an expired row, and a row whose
@@ -255,7 +255,7 @@ class SQLiteCache:
         cache_key: str,
         payload: Any,
         category: str = "general",
-        ttl_hours: Optional[float] = None,
+        ttl_hours: float | None = None,
     ) -> None:
         """Store serialized payload with TTL."""
         if ttl_hours is None:
@@ -337,7 +337,7 @@ class SQLiteCache:
             logger.exception("Cache purge_expired failed")
             return 0
 
-    def clear(self, category: Optional[str] = None) -> None:
+    def clear(self, category: str | None = None) -> None:
         """Clear all or category-specific cache entries."""
         try:
             with self._lock:

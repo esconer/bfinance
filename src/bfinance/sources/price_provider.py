@@ -111,7 +111,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Mapping
 from urllib.parse import unquote
 
 import httpx
@@ -180,7 +180,7 @@ OHLC_PATH = "/mapp/v1/stock/web/ohlc/{stock_id}/{token}/"
 EOD_CLOSE_PATH = "/equity/getStockEoD/{stock_id}/"
 
 #: Identical to the bhavcopy frame's columns, so a frame from here drops into the same consumers.
-COLUMNS: Tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
+COLUMNS: tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
 
 #: As-traded, back-adjusted for splits and bonuses only, demergers NOT applied. It is a constant
 #: rather than a per-symbol derivation because one rule held on every symbol measured, and it is
@@ -233,11 +233,11 @@ _TOKEN_RE = re.compile(r"/mapp/v1/stock/web/ohlc/\d+/([A-Za-z0-9=]+)/")
 _TOKEN_IN_URL_RE = re.compile(r"(/ohlc/\d+/)[A-Za-z0-9=]+/")
 
 #: Wire column names (``eodHeaders[].unique_name``) this reader requires.
-_REQUIRED: Tuple[str, ...] = (
+_REQUIRED: tuple[str, ...] = (
     "date", "open_price", "high_price", "low_price", "close_price", "volume",
 )
 #: Observed on the wire but deliberately not surfaced as a column; see the module docstring.
-_EXTRA: Tuple[str, ...] = ("last_price",)
+_EXTRA: tuple[str, ...] = ("last_price",)
 
 # Global pacing state, shared across instances so concurrent readers burst once rather than N
 # times. The alternative -- a per-instance timer -- is a rate limiter that a caller can defeat by
@@ -261,7 +261,7 @@ def _decoded(value: str) -> str:
     return unquote(_html.unescape(value))
 
 
-def parse_sitemap(xml_text: str) -> Dict[str, Tuple[int, str]]:
+def parse_sitemap(xml_text: str) -> dict[str, tuple[int, str]]:
     """Parse the equity sitemap into ``symbol -> (stock_id, slug)``.
 
     A symbol that is *not* a ticker is handled rather than rejected: the tail of the live sitemap
@@ -279,7 +279,7 @@ def parse_sitemap(xml_text: str) -> Dict[str, Tuple[int, str]]:
             "the equity sitemap response was empty. An empty index would make every symbol look "
             "unresolvable, so this is reported rather than returned."
         )
-    index: Dict[str, Tuple[int, str]] = {}
+    index: dict[str, tuple[int, str]] = {}
     for match in _SITEMAP_URL_RE.finditer(xml_text):
         symbol = _decoded(match.group(2))
         index[symbol] = (int(match.group(1)), _decoded(match.group(3)))
@@ -319,7 +319,7 @@ def extract_ohlc_token(html: str) -> str:
         UpstreamServiceError: The page carried no token. Terminal until the page is re-inspected,
             and never guessed at.
     """
-    tokens: List[str] = []
+    tokens: list[str] = []
     for token in _TOKEN_RE.findall(html or ""):
         if token not in tokens:
             tokens.append(token)
@@ -352,7 +352,7 @@ def redact(url: str) -> str:
 # --------------------------------------------------------------------------- #
 
 
-def unwrap_envelope(payload: Any, *, context: str) -> Dict[str, Any]:
+def unwrap_envelope(payload: Any, *, context: str) -> dict[str, Any]:
     """Unwrap ``{"head": ..., "body": ...}`` and verify the request succeeded.
 
     Every JSON route on this site answers **200** for a failed request: a rejected token is
@@ -393,7 +393,7 @@ def unwrap_envelope(payload: Any, *, context: str) -> Dict[str, Any]:
 
 def _rows_to_frame(
     rows: Any, positions: Mapping[str, int], width: int, *, label: str
-) -> Tuple[pd.DataFrame, int, int]:
+) -> tuple[pd.DataFrame, int, int]:
     """Turn wire rows into a typed frame: ``(frame, missing_closes, close_last_divergent)``.
 
     Raises on a wrong row width, an unparseable date, or an all-missing close. Nothing is dropped
@@ -429,7 +429,7 @@ def _rows_to_frame(
             f"prefixed. First offending value: {first_bad!r}."
         )
 
-    data: Dict[str, Any] = {}
+    data: dict[str, Any] = {}
     for name in _REQUIRED:
         if name == "date":
             continue
@@ -474,8 +474,8 @@ def parse_ohlc_payload(
     payload: Any,
     symbol: str,
     *,
-    source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    source_url: str | None = None,
+    retrieved_at: datetime | None = None,
     include_last_week: bool = True,
 ) -> pd.DataFrame:
     """Parse a daily-OHLC payload into a ``DatetimeIndex`` frame with truthful ``attrs``.
@@ -561,7 +561,7 @@ def parse_ohlc_payload(
 
     first_date = frame.index[0].date().isoformat()
     last_date = frame.index[-1].date().isoformat()
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         "bfinance_provenance": PROVENANCE,
         "bfinance_symbol": symbol,
         PRICE_BASIS_ATTR: PRICE_BASIS,
@@ -621,24 +621,24 @@ class PriceProvider:
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = MIN_REQUEST_INTERVAL_MS,
-        transport: Optional[httpx.AsyncBaseTransport] = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.timeout = timeout
         self.max_retries = max(1, int(max_retries))
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
         self.transport = transport
-        self._index: Optional[Dict[str, Tuple[int, str]]] = None
+        self._index: dict[str, tuple[int, str]] | None = None
         self._index_at: float = 0.0
-        self._tokens: Dict[int, Tuple[float, str]] = {}
+        self._tokens: dict[int, tuple[float, str]] = {}
         self._last_request_time = 0.0
         self._lock = threading.Lock()
 
     # ---------------------------------------------------------------- internals
 
-    def _headers(self, referer: Optional[str] = None) -> Dict[str, str]:
+    def _headers(self, referer: str | None = None) -> dict[str, str]:
         headers = {
             "User-Agent": random.choice(USER_AGENTS),
             "Accept": "application/json, text/html;q=0.9,*/*;q=0.8",
@@ -658,7 +658,7 @@ class PriceProvider:
     def _absolute(self, path: str) -> str:
         return path if path.startswith("http") else f"{BASE_URL}{path}"
 
-    async def _get(self, path: str, *, referer: Optional[str] = None) -> httpx.Response:
+    async def _get(self, path: str, *, referer: str | None = None) -> httpx.Response:
         """GET with pacing and retry. Returns the 200 response or raises a typed error.
 
         Retry covers 429, 5xx and transport failures. Every other status is terminal, and 444 is
@@ -667,11 +667,11 @@ class PriceProvider:
         cannot succeed and only spends the vendor's patience.
         """
         url = self._absolute(path)
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
 
         for attempt in range(self.max_retries):
             await self._throttle_pacing()
-            kwargs: Dict[str, Any] = {
+            kwargs: dict[str, Any] = {
                 "timeout": self.timeout,
                 "follow_redirects": True,
             }
@@ -721,10 +721,10 @@ class PriceProvider:
             f"the vendor failed after {self.max_retries} attempts for {redact(url)}."
         ) from last_error
 
-    async def _get_text(self, path: str, *, referer: Optional[str] = None) -> str:
+    async def _get_text(self, path: str, *, referer: str | None = None) -> str:
         return (await self._get(path, referer=referer)).text
 
-    async def _get_json(self, path: str, *, referer: Optional[str] = None) -> Any:
+    async def _get_json(self, path: str, *, referer: str | None = None) -> Any:
         response = await self._get(path, referer=referer)
         try:
             return response.json()
@@ -736,7 +736,7 @@ class PriceProvider:
 
     # ---------------------------------------------------------------- reading
 
-    async def symbol_index_async(self) -> Dict[str, Tuple[int, str]]:
+    async def symbol_index_async(self) -> dict[str, tuple[int, str]]:
         """The whole-market symbol index, fetched at most once per TTL."""
         with self._lock:
             if self._index is not None and (time.monotonic() - self._index_at) <= INDEX_TTL_SECONDS:
@@ -763,8 +763,8 @@ class PriceProvider:
         self,
         symbol: str,
         *,
-        start: Optional[str] = None,
-        end: Optional[str] = None,
+        start: str | None = None,
+        end: str | None = None,
         include_last_week: bool = True,
     ) -> pd.DataFrame:
         """Daily OHLCV for one symbol, ascending, with the price basis published on ``attrs``.
@@ -851,7 +851,7 @@ class PriceProvider:
 
     async def _fetch_ohlc(
         self, stock_id: int, token: str, *, page_path: str, page_url: str
-    ) -> Tuple[Any, str]:
+    ) -> tuple[Any, str]:
         """The OHLC JSON, re-scraping the token **once** if the envelope says it was rejected.
 
         Returns the decoded payload and the URL it came from, so the caller can parse outside
@@ -873,8 +873,8 @@ class PriceProvider:
         self,
         symbol: str,
         *,
-        start: Optional[str] = None,
-        end: Optional[str] = None,
+        start: str | None = None,
+        end: str | None = None,
         include_last_week: bool = True,
     ) -> pd.DataFrame:
         """Sync variant of :meth:`price_history_async`."""
@@ -889,8 +889,8 @@ def parse_eod_close_payload(
     payload: Any,
     symbol: str,
     *,
-    source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """Parse ``/equity/getStockEoD/{stock_id}/`` into a close-only frame with ``COLUMNS``.
 
@@ -976,7 +976,7 @@ def parse_eod_close_payload(
 
 
 def narrow(
-    frame: pd.DataFrame, *, start: Optional[str] = None, end: Optional[str] = None
+    frame: pd.DataFrame, *, start: str | None = None, end: str | None = None
 ) -> pd.DataFrame:
     """Slice a parsed frame to ``[start, end]`` inclusive, without re-fetching.
 
@@ -999,8 +999,8 @@ def narrow(
 def price_history(
     symbol: str,
     *,
-    start: Optional[str] = None,
-    end: Optional[str] = None,
+    start: str | None = None,
+    end: str | None = None,
     include_last_week: bool = True,
 ) -> pd.DataFrame:
     """One symbol's daily OHLC, on a reader built for this call.

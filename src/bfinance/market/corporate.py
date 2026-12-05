@@ -41,7 +41,8 @@ yfinance parity notes that still hold for both paths:
 
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
+
 import pandas as pd
 
 from bfinance.models.company import CompanyProfile
@@ -97,7 +98,7 @@ class ResolvedActions:
     splits: pd.Series
     source: str = ACTIONS_SOURCE_NONE
     detail: str = ""
-    extra: Dict[str, Any] = field(default_factory=dict)
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 class CorporateActionsEngine:
@@ -106,7 +107,7 @@ class CorporateActionsEngine:
     """
 
     @classmethod
-    def _tz_dated(cls, records: Dict[Any, float], name: str) -> pd.Series:
+    def _tz_dated(cls, records: dict[Any, float], name: str) -> pd.Series:
         """Build tz-aware (Asia/Kolkata) Series matching yfinance index tz."""
         if not records:
             return pd.Series(dtype=float, name=name)
@@ -222,8 +223,8 @@ class CorporateActionsEngine:
     @classmethod
     def build_actions(
         cls,
-        dividends: Optional[pd.Series] = None,
-        splits: Optional[pd.Series] = None,
+        dividends: pd.Series | None = None,
+        splits: pd.Series | None = None,
     ) -> pd.DataFrame:
         """
         Build yfinance `ticker.actions` shape contract: DataFrame indexed by
@@ -304,8 +305,8 @@ class CorporateActionsEngine:
     def build_calendar(
         cls,
         profile: CompanyProfile,
-        dividends: Optional[pd.Series] = None,
-    ) -> Dict[str, Any]:
+        dividends: pd.Series | None = None,
+    ) -> dict[str, Any]:
         """
         yfinance `ticker.calendar` key contract. No analyst-estimates feed
         exists upstream, so forward estimates stay None (never fabricated).
@@ -327,13 +328,13 @@ class CorporateActionsEngine:
         }
 
     @classmethod
-    def build_news(cls, announcements: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, Any]]:
+    def build_news(cls, announcements: list[dict[str, str]] | None = None) -> list[dict[str, Any]]:
         """
         Adapt screener announcements to the yfinance 1.7 `ticker.news`
         shape: list of {"id": ..., "content": {...}} where content carries
         title/link/publisher/time keys. Empty in -> empty list (never None).
         """
-        items: List[Dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
         for i, a in enumerate(announcements or []):
             title = (a or {}).get("title", "")
             url = (a or {}).get("url", "")
@@ -357,8 +358,8 @@ class CorporateActionsEngine:
     def merge_actions_into_history(
         cls,
         df: pd.DataFrame,
-        dividends: Optional[pd.Series] = None,
-        splits: Optional[pd.Series] = None,
+        dividends: pd.Series | None = None,
+        splits: pd.Series | None = None,
     ) -> pd.DataFrame:
         """
         Left-join dividend/split series onto a history frame by calendar date.
@@ -385,7 +386,7 @@ class CorporateActionsEngine:
         first_key = unique_keys[0]
         last_key = unique_keys[-1]
 
-        def _resolve_bar_key(k: pd.Timestamp) -> Optional[pd.Timestamp]:
+        def _resolve_bar_key(k: pd.Timestamp) -> pd.Timestamp | None:
             if k in key_set:
                 return k
             if first_key <= k <= last_key:
@@ -400,7 +401,7 @@ class CorporateActionsEngine:
             s = series.dropna()
             if s.empty:
                 continue
-            action_map: Dict[pd.Timestamp, float] = {}
+            action_map: dict[pd.Timestamp, float] = {}
             for k, raw_val in zip(_date_keys(s.index), s.values):
                 val = float(raw_val)
                 if val == 0.0 or pd.isna(val):
@@ -425,7 +426,7 @@ class CorporateActionsEngine:
 
     @classmethod
     def from_actions_frame(
-        cls, actions: Optional[pd.DataFrame]
+        cls, actions: pd.DataFrame | None
     ) -> tuple:
         """Split an :func:`bfinance.nse.corporate_actions.actions_frame` into two Series.
 
@@ -447,13 +448,13 @@ class CorporateActionsEngine:
     async def resolve_actions_async(
         cls,
         symbol: str,
-        start: Optional[pd.Timestamp] = None,
-        end: Optional[pd.Timestamp] = None,
+        start: pd.Timestamp | None = None,
+        end: pd.Timestamp | None = None,
         *,
-        client: Optional[Any] = None,
-        profile: Optional[CompanyProfile] = None,
+        client: Any | None = None,
+        profile: CompanyProfile | None = None,
         fallback: str = "screener",
-        load_profile: Optional[Any] = None,
+        load_profile: Any | None = None,
     ) -> ResolvedActions:
         """Resolve one symbol's dividends and splits, preferring the NSE ex-dated feed.
 
@@ -511,8 +512,8 @@ class CorporateActionsEngine:
                             act = act.dropna(subset=[_LAKE_CA_EXDATE])
                             div_vals = pd.to_numeric(act.get(_LAKE_CA_DIV, 0.0), errors="coerce").fillna(0.0)
                             split_vals = pd.to_numeric(act.get(_LAKE_CA_SPLIT, 1.0), errors="coerce").fillna(1.0)
-                            div_records: Dict[Any, float] = {}
-                            split_records: Dict[Any, float] = {}
+                            div_records: dict[Any, float] = {}
+                            split_records: dict[Any, float] = {}
                             from bfinance.nse.corporate_actions import structural_action_kinds
 
                             text_col = next(
@@ -526,7 +527,7 @@ class CorporateActionsEngine:
                             )
                             unconverted = 0
                             structural = 0
-                            structural_dates: List[str] = []
+                            structural_dates: list[str] = []
                             for dt_val, dv, sp, raw_txt in zip(act[_LAKE_CA_EXDATE], div_vals, split_vals, text_vals):
                                 dv_f, sp_f = float(dv), float(sp)
                                 if dv_f > 0.0:
@@ -715,7 +716,7 @@ class CorporateActionsEngine:
         the comparison rather than allowed to raise — a tz-aware/naive comparison is a
         ``TypeError`` in pandas, and a window argument should not be able to crash the call.
         """
-        def _bound(value, end_of_day: bool) -> Optional[pd.Timestamp]:
+        def _bound(value, end_of_day: bool) -> pd.Timestamp | None:
             if value is None:
                 return None
             stamp = pd.Timestamp(value)
@@ -739,8 +740,8 @@ class CorporateActionsEngine:
 
     @staticmethod
     async def _maybe_load_profile(
-        symbol: str, profile: Optional[CompanyProfile], load_profile: Optional[Any]
-    ) -> Optional[CompanyProfile]:
+        symbol: str, profile: CompanyProfile | None, load_profile: Any | None
+    ) -> CompanyProfile | None:
         """Return a profile for the approximation path, or ``None``.
 
         ``load_profile`` is awaited when supplied. It is the caller's own loader so this module

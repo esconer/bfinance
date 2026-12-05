@@ -382,15 +382,15 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
+from typing import Any, Mapping, Sequence, Union
 from urllib.parse import quote_plus, unquote
 
 import httpx
-from bfinance.utils.http import LoopClientPool
 import numpy as np
 import pandas as pd
 from bs4 import BeautifulSoup
 
+from bfinance.utils.http import LoopClientPool
 from bfinance.utils.symbols import normalize_symbol
 
 from .errors import (
@@ -402,10 +402,10 @@ from .errors import (
     TrendlyneRateLimitedError,
     TrendlyneRobotsDisallowedError,
     TrendlyneSchemaError,
-    TrendlyneTokenError,
     TrendlyneServerError,
     TrendlyneSymbolNotFoundError,
     TrendlyneTableNotFoundError,
+    TrendlyneTokenError,
     TrendlyneTransportError,
     TrendlyneWafChallengeError,
 )
@@ -427,7 +427,6 @@ from .tables import (
     page_signatures,
     share_holding_tables,
 )
-
 
 #: Public surface of this module. Without it, ``from bfinance.trendlyne.client import *`` binds
 #: the module's own imports as well as its API -- ``asyncio``, ``httpx``, ``logging``,
@@ -577,7 +576,7 @@ _SYMBOL_SEARCH_FULL_PATH = "/member/api/ac_snames/all/?term={query}&all-results=
 #: included: ``/equity/sector/{id}/{slug}/`` and ``/equity/industry/{id}/{slug}/`` match **none** of
 #: the 28. ``*/equity/technical-analysis-*`` is the only equity rule and it needs that literal
 #: prefix, which a stock or group page never has.
-ROBOTS_DISALLOWED_ROUTES: Dict[str, str] = {
+ROBOTS_DISALLOWED_ROUTES: dict[str, str] = {
     "/member/api/ac_snames/": "Disallow: */member/",
     "/member/api/ac_snames/all/": "Disallow: */member/",
 }
@@ -623,7 +622,7 @@ FULL_SEARCH_FLAG = "allow_full_search"
 #: **Note the segment order.** It is not uniform and cannot be made uniform: the stock page puts the
 #: id first, while six of these routes put the symbol first. One ``.format`` template per shape is
 #: the only way a wrong route is refused by :func:`build_path` rather than by a 404.
-ENDPOINTS: Dict[str, str] = {
+ENDPOINTS: dict[str, str] = {
     "stock_page": "/equity/{stock_id}/{symbol}/{slug}/",
     "ohlc": "/mapp/v1/stock/web/ohlc/{stock_id}/{token}/",
     "chart_metric": "/mapp/v1/stock/chart-data/{stock_id}/{metric}/",
@@ -691,7 +690,7 @@ INSIDER_ROW_CAP = 500
 
 #: Metrics the ``chart-data`` route accepts. Any other value returns 200 with a failed envelope,
 #: so the set is enforced locally.
-METRICS: Tuple[str, ...] = (
+METRICS: tuple[str, ...] = (
     "EPS_TTM",
     "PE_TTM_SHARE_NOW",
     "PBV_A_SHARE_NOW",
@@ -722,7 +721,7 @@ DEMERGER_APPLIED = False
 
 #: Output contract, identical to ``bfinance.nse.bhavcopy.COLUMNS`` so a frame from here drops
 #: into the same consumers as a bhavcopy frame.
-COLUMNS: Tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
+COLUMNS: tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
 
 SNAPSHOT_ONLY_ATTR = "bfinance_trendlyne_snapshot_only"
 PRICE_BASIS_ATTR = "bfinance_trendlyne_price_basis"
@@ -757,13 +756,13 @@ WINDOW_ATTR = "bfinance_trendlyne_window"
 RETRIEVED_AT_ATTR = "bfinance_trendlyne_retrieved_at"
 
 #: Wire column names (``eodHeaders[].unique_name``) this module requires, in output order.
-_OHLC_REQUIRED: Tuple[str, ...] = (
+_OHLC_REQUIRED: tuple[str, ...] = (
     "date", "open_price", "high_price", "low_price", "close_price", "volume",
 )
 
 #: Wire columns observed but not surfaced as a column. ``last_price`` differs from
 #: ``close_price`` on most bars; the count of disagreeing rows is recorded in ``attrs``.
-_OHLC_EXTRA: Tuple[str, ...] = ("last_price",)
+_OHLC_EXTRA: tuple[str, ...] = ("last_price",)
 
 #: The pacing floor in milliseconds, and a **compliance** number rather than a tuning knob.
 #: trendlyne's ``robots.txt``, fetched live on 2026-09-30, carries ``Crawl-delay: 1`` in its
@@ -880,7 +879,7 @@ class SymbolCategory(str, Enum):
 #: reading ``EQUITY`` believes the vendor said so. ``"Superstars"`` is deliberately absent: it
 #: appeared on 5 measured pairs with no ``pageType``, and it describes a vendor-side grouping
 #: rather than an instrument class, so it is unmeasured here.
-_VENDOR_CATEGORIES: Dict[str, SymbolCategory] = {
+_VENDOR_CATEGORIES: dict[str, SymbolCategory] = {
     "Equity": SymbolCategory.EQUITY,
     "ETF": SymbolCategory.ETF,
     "Index": SymbolCategory.INDEX,
@@ -1013,7 +1012,7 @@ def _decoded(value: str) -> str:
     return unquote(_html.unescape(value))
 
 
-def parse_sitemap(xml_text: str) -> Dict[str, TrendlyneSymbol]:
+def parse_sitemap(xml_text: str) -> dict[str, TrendlyneSymbol]:
     """Parse the equity sitemap into a ``symbol -> TrendlyneSymbol`` index.
 
     Args:
@@ -1031,7 +1030,7 @@ def parse_sitemap(xml_text: str) -> Dict[str, TrendlyneSymbol]:
     if not xml_text:
         raise TrendlyneSchemaError("sitemap response was empty")
 
-    index: Dict[str, TrendlyneSymbol] = {}
+    index: dict[str, TrendlyneSymbol] = {}
     for match in _SITEMAP_URL_RE.finditer(xml_text):
         stock_id, symbol, slug = match.group(1), match.group(2), match.group(3)
         # XML entity-decode FIRST, then percent-decode. The sitemap is XML, so a symbol
@@ -1073,12 +1072,12 @@ def validate_period(period: str) -> str:
 
 def build_path(
     name: str,
-    record: Optional[TrendlyneSymbol] = None,
+    record: TrendlyneSymbol | None = None,
     *,
     period: str = SNAPSHOT_PERIOD,
     metric: str = "",
     token: str = "",
-    group: Optional["TrendlyneGroup"] = None,
+    group: "TrendlyneGroup" | None = None,
 ) -> str:
     """Build a request path for a known endpoint, enforcing the rules that would otherwise
     produce a confusing server error.
@@ -1152,7 +1151,7 @@ def build_path(
             "TrendlyneClient.ohlc_token(symbol) first — the token is not a constant."
         )
     validate_period(period)
-    values: Dict[str, Any] = dict(period=period, metric=metric, token=token)
+    values: dict[str, Any] = dict(period=period, metric=metric, token=token)
     if record is not None:
         values.update(
             stock_id=record.stock_id, symbol=record.symbol, slug=record.slug
@@ -1171,7 +1170,7 @@ def redact(url: str) -> str:
     return _TOKEN_IN_URL_RE.sub(r"\1<token>/", url or "")
 
 
-def parse_envelope(payload: Any, *, context: str) -> Dict[str, Any]:
+def parse_envelope(payload: Any, *, context: str) -> dict[str, Any]:
     """Unwrap trendlyne's ``{"head": ..., "body": ...}`` envelope and verify it succeeded.
 
     Every JSON route on this site answers **200** for a failed request, with
@@ -1222,12 +1221,12 @@ def parse_envelope(payload: Any, *, context: str) -> Dict[str, Any]:
 def build_attrs(
     symbol: str,
     *,
-    source: Optional[str] = None,
+    source: str | None = None,
     snapshot_only: bool = False,
-    note: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    note: str | None = None,
+    retrieved_at: datetime | None = None,
     **extra: Any,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Build the ``attrs`` mapping every frame from this package carries.
 
     Sibling modules should call this rather than assembling attrs by hand, so that the keys a
@@ -1253,7 +1252,7 @@ def build_attrs(
         onto it would be the same kind of false claim this package was corrected for. A caller
         that really does have bars must set both keys itself.
     """
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         "bfinance_provenance": PROVENANCE,
         "bfinance_symbol": symbol,
         SNAPSHOT_ONLY_ATTR: bool(snapshot_only),
@@ -1280,7 +1279,7 @@ def _rows_to_frame(
     width: int,
     *,
     label: str,
-) -> Tuple[pd.DataFrame, int, int]:
+) -> tuple[pd.DataFrame, int, int]:
     """Turn wire rows into a typed frame.
 
     Returns:
@@ -1315,7 +1314,7 @@ def _rows_to_frame(
             f"{next(d for d, bad in zip(raw_dates, index.isna()) if bad)!r}"
         )
 
-    data: Dict[str, Any] = {}
+    data: dict[str, Any] = {}
     for name in _OHLC_REQUIRED:
         if name == "date":
             continue
@@ -1357,7 +1356,7 @@ def _rows_to_frame(
     return frame, int(pd.isna(close).sum()), divergent
 
 
-def _listing_cutoff(listing_date: Any) -> Optional[pd.Timestamp]:
+def _listing_cutoff(listing_date: Any) -> pd.Timestamp | None:
     """Normalise a caller-supplied listing date to a midnight, tz-naive ``Timestamp``.
 
     The date component is taken as given, exactly as :func:`_rows_to_frame` takes it from the wire:
@@ -1393,9 +1392,9 @@ def parse_eod_close(
     payload: Any,
     symbol: str,
     *,
-    source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
-    stock_id: Optional[int] = None,
+    source_url: str | None = None,
+    retrieved_at: datetime | None = None,
+    stock_id: int | None = None,
     listing_date: Any = None,
 ) -> pd.DataFrame:
     """Parse ``/equity/getStockEoD/{stock_id}/`` into a close-only OHLCV-shaped frame.
@@ -1506,10 +1505,10 @@ def parse_ohlc(
     payload: Any,
     symbol: str,
     *,
-    source_url: Optional[str] = None,
+    source_url: str | None = None,
     include_last_week: bool = True,
-    retrieved_at: Optional[datetime] = None,
-    stock_id: Optional[int] = None,
+    retrieved_at: datetime | None = None,
+    stock_id: int | None = None,
     listing_date: Any = None,
 ) -> pd.DataFrame:
     """Parse an OHLC payload into a ``DatetimeIndex`` frame with truthful ``attrs``.
@@ -1760,8 +1759,8 @@ def _paged(path: str, page: int) -> str:
     return path if number == 1 else f"{path}?page={number}"
 
 
-def _stamped(frame: pd.DataFrame, symbol: str, source_url: Optional[str], note: str,
-             retrieved_at: Optional[datetime], *, snapshot_only: bool = False,
+def _stamped(frame: pd.DataFrame, symbol: str, source_url: str | None, note: str,
+             retrieved_at: datetime | None, *, snapshot_only: bool = False,
              **extra: Any) -> pd.DataFrame:
     """Put the package's standard attrs on a section frame.
 
@@ -1788,8 +1787,8 @@ def _stamped(frame: pd.DataFrame, symbol: str, source_url: Optional[str], note: 
     return frame
 
 
-def parse_latest_news(html: str, *, symbol: str = "", source_url: Optional[str] = None,
-                      retrieved_at: Optional[datetime] = None) -> pd.DataFrame:
+def parse_latest_news(html: str, *, symbol: str = "", source_url: str | None = None,
+                      retrieved_at: datetime | None = None) -> pd.DataFrame:
     """The server-rendered news list of ``/latest-news/`` as a frame of items.
 
     **This route has no ``<table>``.** Verified 2026-10-10: the list is a card column, one
@@ -1827,7 +1826,7 @@ def parse_latest_news(html: str, *, symbol: str = "", source_url: Optional[str] 
         failure is not.
     """
     soup = BeautifulSoup(html or "", "lxml")
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for panel in soup.select("div.panel-post"):
         body = panel.select_one("div.post-body")
         scope = body if body is not None else panel
@@ -1886,8 +1885,8 @@ def parse_latest_news(html: str, *, symbol: str = "", source_url: Optional[str] 
     )
 
 
-def parse_stock_alerts(html: str, *, symbol: str = "", source_url: Optional[str] = None,
-                       retrieved_at: Optional[datetime] = None) -> pd.DataFrame:
+def parse_stock_alerts(html: str, *, symbol: str = "", source_url: str | None = None,
+                       retrieved_at: datetime | None = None) -> pd.DataFrame:
     """The server-rendered alert list of ``/alerts/stock-alerts/`` as a frame.
 
     **Also no ``<table>``**: the alerts are cards too, one ``div.tr-alert-body`` per alert inside
@@ -1921,13 +1920,13 @@ def parse_stock_alerts(html: str, *, symbol: str = "", source_url: Optional[str]
         rather than a fact about the vendor.
     """
     soup = BeautifulSoup(html or "", "lxml")
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for card in soup.select("div.tr-alert-body"):
         date_node = card.select_one("div.gray555.fs09rem")
         title_node = card.select_one("h5.card-title")
         items = card.select("ul.list-group li.list-group-item")
 
-        values: Dict[str, Any] = {}
+        values: dict[str, Any] = {}
         for item in items[1:]:
             value_node = item.select_one("h3")
             label_node = item.select_one("p")
@@ -1974,8 +1973,8 @@ def parse_stock_alerts(html: str, *, symbol: str = "", source_url: Optional[str]
     )
 
 
-def parse_swot_tables(html: str, *, symbol: str = "", source_url: Optional[str] = None,
-                      retrieved_at: Optional[datetime] = None) -> Dict[str, pd.DataFrame]:
+def parse_swot_tables(html: str, *, symbol: str = "", source_url: str | None = None,
+                      retrieved_at: datetime | None = None) -> dict[str, pd.DataFrame]:
     """The SWOT page's fact tables, keyed by the ``div.tab-pane`` each one sits in.
 
     Five outermost tables on the recorded page, each **single-column** and each with the fact
@@ -2002,7 +2001,7 @@ def parse_swot_tables(html: str, *, symbol: str = "", source_url: Optional[str] 
     soup = BeautifulSoup(html or "", "lxml")
     outermost = [tag for tag in soup.find_all("table") if tag.find_parent("table") is None]
 
-    results: Dict[str, pd.DataFrame] = {}
+    results: dict[str, pd.DataFrame] = {}
     for index, tag in enumerate(outermost):
         if tag.find(["th", "td"]) is None:
             # Live Trendlyne SWOT pages render an empty ``<tbody></tbody>`` when a category has
@@ -2049,8 +2048,8 @@ def parse_swot_tables(html: str, *, symbol: str = "", source_url: Optional[str] 
 _SECTION_COLUMN = "bfinance_trendlyne_section"
 
 
-def parse_corporate_actions(html: str, *, symbol: str = "", source_url: Optional[str] = None,
-                            retrieved_at: Optional[datetime] = None) -> Dict[str, pd.DataFrame]:
+def parse_corporate_actions(html: str, *, symbol: str = "", source_url: str | None = None,
+                            retrieved_at: datetime | None = None) -> dict[str, pd.DataFrame]:
     """The corporate-actions page's tables, bucketed into exactly three keys.
 
     Args:
@@ -2096,7 +2095,7 @@ def parse_corporate_actions(html: str, *, symbol: str = "", source_url: Optional
     #: list can be built for a frame with zero rows as well as one with rows. Reading the name back
     #: off a row (``.iloc[0]``) is what raised :class:`IndexError` on a header-only table: an empty
     #: frame has the column and no value in it.
-    buckets: Dict[str, List[Tuple[str, pd.DataFrame]]] = {"bonus": [], "dividend": [], "other": []}
+    buckets: dict[str, list[tuple[str, pd.DataFrame]]] = {"bonus": [], "dividend": [], "other": []}
     for frame in frames:
         index = frame.attrs.get("bfinance_trendlyne_table_index")
         signature = signatures.get(index) if isinstance(index, int) else None
@@ -2105,7 +2104,7 @@ def parse_corporate_actions(html: str, *, symbol: str = "", source_url: Optional
         tagged[_SECTION_COLUMN] = signature or "unclassified"
         buckets[key].append((signature or "unclassified", tagged))
 
-    results: Dict[str, pd.DataFrame] = {}
+    results: dict[str, pd.DataFrame] = {}
     for key, parts in buckets.items():
         sections = [name for name, _ in parts]
         if parts:
@@ -2162,7 +2161,7 @@ def _wire_table_frame(headers: Any, rows: Any, *, label: str) -> pd.DataFrame:
             f"have changed."
         )
 
-    names: List[str] = []
+    names: list[str] = []
     for header in headers:
         if not isinstance(header, dict):
             raise TrendlyneSchemaError(
@@ -2177,7 +2176,7 @@ def _wire_table_frame(headers: Any, rows: Any, *, label: str) -> pd.DataFrame:
             )
         names.append(name)
 
-    out: List[Dict[str, Any]] = []
+    out: list[dict[str, Any]] = []
     for position, row in enumerate(rows):
         if isinstance(row, dict):
             out.append({name: row.get(name) for name in names})
@@ -2196,7 +2195,7 @@ def _wire_table_frame(headers: Any, rows: Any, *, label: str) -> pd.DataFrame:
 #: derived from camelCase, because ``rightTableData`` is the rights table and no rule that turns
 #: "right" into "rights" is worth having. A sixth block, if the vendor adds one, is **skipped and
 #: published in attrs** rather than guessed at.
-_EVENT_TABLES: Dict[str, str] = {
+_EVENT_TABLES: dict[str, str] = {
     "boardMeeting": "board_meeting",
     "dividend": "dividend",
     "bonus": "bonus",
@@ -2205,8 +2204,8 @@ _EVENT_TABLES: Dict[str, str] = {
 }
 
 
-def parse_event_tables(events_data: Any, *, symbol: str = "", source_url: Optional[str] = None,
-                       retrieved_at: Optional[datetime] = None) -> Dict[str, pd.DataFrame]:
+def parse_event_tables(events_data: Any, *, symbol: str = "", source_url: str | None = None,
+                       retrieved_at: datetime | None = None) -> dict[str, pd.DataFrame]:
     """The corporate-event tables inside ``overview-second-part``'s ``eventsData``.
 
     Args:
@@ -2237,9 +2236,9 @@ def parse_event_tables(events_data: Any, *, symbol: str = "", source_url: Option
             f"have changed."
         )
 
-    results: Dict[str, pd.DataFrame] = {}
-    absent: List[str] = []
-    pending: List[Tuple[str, pd.DataFrame]] = []
+    results: dict[str, pd.DataFrame] = {}
+    absent: list[str] = []
+    pending: list[tuple[str, pd.DataFrame]] = []
     for wire_key, name in _EVENT_TABLES.items():
         header_key, data_key = f"{wire_key}TableHeader", f"{wire_key}TableData"
         headers = events_data.get(header_key)
@@ -2272,8 +2271,8 @@ def parse_event_tables(events_data: Any, *, symbol: str = "", source_url: Option
 
 
 def parse_company_overview(
-    company_profile: Any, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    company_profile: Any, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """Directors and top executives, plus the business description, as one frame.
 
@@ -2315,7 +2314,7 @@ def parse_company_overview(
         ("executive", company_profile.get("topExecutivesTableHeader"),
          company_profile.get("topExecutivesTableData")),
     )
-    names: List[str] = ["role"]
+    names: list[str] = ["role"]
     for _, headers, _ in blocks:
         for header in headers or []:
             entry = header or {}
@@ -2323,9 +2322,9 @@ def parse_company_overview(
             if name and name not in names:
                 names.append(name)
 
-    rows: List[Dict[str, Any]] = []
-    counts: Dict[str, int] = {}
-    unheaded: List[str] = []
+    rows: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    unheaded: list[str] = []
     for role, _, data in blocks:
         if data is None:
             counts[role] = 0
@@ -2367,8 +2366,8 @@ def parse_company_overview(
 
 
 def parse_technical_signals(parameters: Any, *, symbol: str = "",
-                            source_url: Optional[str] = None,
-                            retrieved_at: Optional[datetime] = None) -> pd.DataFrame:
+                            source_url: str | None = None,
+                            retrieved_at: datetime | None = None) -> pd.DataFrame:
     """``body.parameters`` of the advanced-technical-analysis route as a tidy frame.
 
     The JSON is a **nested** object: 56 top-level keys on the recorded TCS capture, of which some
@@ -2411,7 +2410,7 @@ def parse_technical_signals(parameters: Any, *, symbol: str = "",
             f"Upstream schema may have changed."
         )
 
-    def _record(value: Any) -> Optional[Dict[str, Any]]:
+    def _record(value: Any) -> dict[str, Any] | None:
         if not isinstance(value, dict) or "name" not in value or "value" not in value:
             return None
         insight = value.get("insight")
@@ -2429,10 +2428,10 @@ def parse_technical_signals(parameters: Any, *, symbol: str = "",
             "color": value.get("color"),
         }
 
-    rows: List[Dict[str, Any]] = []
-    unread: List[str] = []
+    rows: list[dict[str, Any]] = []
+    unread: list[str] = []
     for key, value in parameters.items():
-        found: List[Dict[str, Any]] = []
+        found: list[dict[str, Any]] = []
         single = _record(value)
         if single is not None:
             found.append(single)
@@ -2471,8 +2470,8 @@ def parse_technical_signals(parameters: Any, *, symbol: str = "",
 
 
 def parse_returns_comparison(block: Any, *, symbol: str = "",
-                             source_url: Optional[str] = None,
-                             retrieved_at: Optional[datetime] = None) -> pd.DataFrame:
+                             source_url: str | None = None,
+                             retrieved_at: datetime | None = None) -> pd.DataFrame:
     """The ``returnsComparison`` block of ``price-performance-analysis`` as a frame.
 
     The block is ``{"tableHeaders": [...], "tableData": [[...], ...]}`` — positional rows, with the
@@ -2539,7 +2538,7 @@ def parse_returns_comparison(block: Any, *, symbol: str = "",
 #: that cannot be read is returned as an **empty frame with the right shape** plus a status attr,
 #: never as a missing key: a dict with a hole in it reads as "the vendor had nothing", which is a
 #: different claim from "this package could not read what the vendor sent".
-_SECTION_COLUMNS: Dict[str, Tuple[str, ...]] = {
+_SECTION_COLUMNS: dict[str, tuple[str, ...]] = {
     "key_metrics": ("metric", "value", "unit", "param", "industry_rank", "insight", "color",
                     "chartable"),
     "price_performance": ("period", "low", "high", "change_pct", "last_price", "label", "color"),
@@ -2592,7 +2591,7 @@ def _section_json(node: Any, attribute: str, *, label: str) -> Any:
         ) from exc
 
 
-def _bool_attr(value: Any) -> Optional[bool]:
+def _bool_attr(value: Any) -> bool | None:
     """``"true"``/``"false"`` as the page spells them, or ``None`` when it does not say.
 
     ``None`` is not ``False`` here: an absent basis flag means *not measured*, and a consumer
@@ -2609,8 +2608,8 @@ def _bool_attr(value: Any) -> Optional[bool]:
 
 
 def parse_stock_page_metrics(
-    html: str, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    html: str, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """The ``Key Metrics`` grid of a symbol page: the vendor's own ``info`` block.
 
@@ -2661,7 +2660,7 @@ def parse_stock_page_metrics(
             f"{len(records) if isinstance(records, list) else 0} record(s), expected a non-empty "
             f"list. A stock page always publishes this grid, so an empty one is a markup change."
         )
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for record in records:
         if not isinstance(record, dict):
             raise TrendlyneSchemaError(
@@ -2702,8 +2701,8 @@ def parse_stock_page_metrics(
 
 
 def parse_stock_page_performance(
-    html: str, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    html: str, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """The four price ranges of a symbol page, with the vendor's own period returns.
 
@@ -2746,7 +2745,7 @@ def parse_stock_page_performance(
             f"{len(records) if isinstance(records, list) else 0} record(s), expected a non-empty "
             f"list. Every symbol page publishes these ranges, so an empty one is a markup change."
         )
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for record in records:
         if not isinstance(record, dict):
             raise TrendlyneSchemaError(
@@ -2783,8 +2782,8 @@ def parse_stock_page_performance(
 
 
 def parse_stock_page_consensus(
-    html: str, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    html: str, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """The analyst estimate series embedded in a symbol page, as one long frame.
 
@@ -2843,9 +2842,9 @@ def parse_stock_page_consensus(
             f"by statement. Upstream schema may have changed."
         )
 
-    rows: List[Dict[str, Any]] = []
-    unread: List[str] = []
-    insights: Dict[str, Dict[str, str]] = {}
+    rows: list[dict[str, Any]] = []
+    unread: list[str] = []
+    insights: dict[str, dict[str, str]] = {}
     for statement, block in payload.items():
         if not isinstance(block, dict):
             unread.append(str(statement))
@@ -2905,7 +2904,7 @@ def parse_stock_page_consensus(
 
 
 def _consensus_row(statement: Any, period_type: str, record: Mapping[str, Any], *,
-                   forecast: bool) -> Dict[str, Any]:
+                   forecast: bool) -> dict[str, Any]:
     """One wire record of ``data-consensusjson`` as a flat row, with the vendor's names mapped."""
     return {
         "statement": statement,
@@ -2926,7 +2925,7 @@ def _consensus_row(statement: Any, period_type: str, record: Mapping[str, Any], 
     }
 
 
-def _consensus_insights(block: Any) -> Dict[str, str]:
+def _consensus_insights(block: Any) -> dict[str, str]:
     """The short insight sentence per period type, or ``{}`` when the statement has none.
 
     Only the ``st`` text is kept. ``lt`` is the same sentence on every measured record and
@@ -2935,7 +2934,7 @@ def _consensus_insights(block: Any) -> Dict[str, str]:
     """
     if not isinstance(block, dict):
         return {}
-    texts: Dict[str, str] = {}
+    texts: dict[str, str] = {}
     for period_type, record in block.items():
         if not isinstance(record, dict):
             continue
@@ -2949,7 +2948,7 @@ def _consensus_insights(block: Any) -> Dict[str, str]:
     return texts
 
 
-def _consensus_current_price(node: Any) -> Optional[float]:
+def _consensus_current_price(node: Any) -> float | None:
     """The page's own ``data-currentprice``, or ``None`` when it is absent or unreadable.
 
     Kept separate from the estimate rows because it is the *quote* the upside in
@@ -2979,8 +2978,8 @@ def _recommendation_count(value: Any) -> Any:
 
 
 def parse_stock_page_recommendations(
-    html: str, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    html: str, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """The analyst recommendation history embedded in a symbol page.
 
@@ -3026,7 +3025,7 @@ def parse_stock_page_recommendations(
             f"{label}: data-consensusjson carries no non-empty RECOMMENDATION list (got "
             f"{type(records).__name__}). Upstream schema may have changed."
         )
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for record in records:
         if not isinstance(record, dict):
             raise TrendlyneSchemaError(
@@ -3068,8 +3067,8 @@ def parse_stock_page_recommendations(
 
 
 def parse_stock_page_valuation(
-    html: str, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    html: str, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """The PE-based fair-price block of a symbol page.
 
@@ -3107,7 +3106,7 @@ def parse_stock_page_valuation(
     """
     label = "stock page PE valuation"
     node = _section_element(html, "stock_pe_valuation_check", label=label)
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for basis, attribute in (("current", "data-pe-current-value"),
                              ("future", "data-pe-future-value")):
         record = _section_json(node, attribute, label=label)
@@ -3149,8 +3148,8 @@ def parse_stock_page_valuation(
 
 
 def parse_stock_page_checklists(
-    html: str, *, symbol: str = "", source_url: Optional[str] = None,
-    retrieved_at: Optional[datetime] = None,
+    html: str, *, symbol: str = "", source_url: str | None = None,
+    retrieved_at: datetime | None = None,
 ) -> pd.DataFrame:
     """The two pass/fail checklists of a symbol page, as counts.
 
@@ -3189,7 +3188,7 @@ def parse_stock_page_checklists(
             f"{len(payload) if isinstance(payload, dict) else 0} checklist(s), expected a "
             f"non-empty object. Upstream schema may have changed."
         )
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for key, record in payload.items():
         if not isinstance(record, dict):
             raise TrendlyneSchemaError(
@@ -3229,7 +3228,7 @@ def parse_stock_page_checklists(
 #: Fixed keys of :meth:`TrendlyneClient.stock_page_snapshot`, in page order. Declared as a tuple
 #: so a caller can iterate the contract and a test can assert it, and so a missing key is a
 #: contract change rather than a surprise.
-STOCK_PAGE_SECTIONS: Tuple[str, ...] = tuple(_SECTION_COLUMNS)
+STOCK_PAGE_SECTIONS: tuple[str, ...] = tuple(_SECTION_COLUMNS)
 
 #: The six parsers, in the same order. A dict rather than six sequential calls so the failure of
 #: one section can be caught, recorded and returned as an unreadable frame instead of taking the
@@ -3245,8 +3244,8 @@ _STOCK_PAGE_PARSERS = {
 
 
 def _stock_page_snapshot(
-    html: str, *, symbol: str, source_url: Optional[str], retrieved_at: Optional[datetime],
-) -> Dict[str, pd.DataFrame]:
+    html: str, *, symbol: str, source_url: str | None, retrieved_at: datetime | None,
+) -> dict[str, pd.DataFrame]:
     """Parse every symbol-page section, turning a failure into a stated one.
 
     The six sections come from one document, so one of them changing shape must not cost a
@@ -3265,8 +3264,8 @@ def _stock_page_snapshot(
     for one, and this function runs on the cold path of every :meth:`TrendlyneClient.ohlc`.
     """
     soup = BeautifulSoup(html or "", "lxml")
-    frames: Dict[str, pd.DataFrame] = {}
-    failures: Dict[str, str] = {}
+    frames: dict[str, pd.DataFrame] = {}
+    failures: dict[str, str] = {}
     for key, parser in _STOCK_PAGE_PARSERS.items():
         try:
             frames[key] = parser(
@@ -3296,7 +3295,7 @@ def _stock_page_snapshot(
     return frames
 
 
-def _parse_retry_after(response: httpx.Response) -> Optional[float]:
+def _parse_retry_after(response: httpx.Response) -> float | None:
     """Parse a delta-seconds ``Retry-After`` header, capped. ``None`` if absent or unusable."""
     raw = response.headers.get("Retry-After") if response is not None else None
     if raw is None:
@@ -3311,7 +3310,6 @@ def _parse_retry_after(response: httpx.Response) -> Optional[float]:
 
 
 from bfinance.utils.async_bridge import run_async as _run_async
-
 
 # ------------------------------------------------------------------ client
 
@@ -3380,12 +3378,12 @@ class TrendlyneClient:
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = DEFAULT_MIN_REQUEST_INTERVAL_MS,
         index_ttl_hours: float = 24.0,
         token_ttl_hours: float = 12.0,
-        cache: Optional[Any] = None,
-        transport: Optional[httpx.AsyncBaseTransport] = None,
+        cache: Any | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
         allow_member_search: bool = True,
         allow_full_search: bool = False,
     ) -> None:
@@ -3406,24 +3404,24 @@ class TrendlyneClient:
         # every call gets a fresh event loop and an asyncio primitive bound to an earlier one
         # would raise. The guarded sections hold no awaits.
         self._state_lock = threading.Lock()
-        self._index: Optional[Dict[str, TrendlyneSymbol]] = None
+        self._index: dict[str, TrendlyneSymbol] | None = None
         self._index_at: float = 0.0
         self._index_source_bytes: int = 0
         # (fetched_at, token, classification). The token and the sector/industry come out of the
         # same page fetch, so they are cached together: caching the token alone would mean a warm
         # token could not report a classification without spending a second request.
-        self._tokens: Dict[int, Tuple[float, str, Dict[str, TrendlyneGroup]]] = {}
+        self._tokens: dict[int, tuple[float, str, dict[str, TrendlyneGroup]]] = {}
         # (fetched_at, {section key: frame}). The six symbol-page sections are parsed out of the
         # same page the token comes from, so they are cached beside it and cost no request of their
         # own -- see :meth:`stock_page_snapshot_async`. Kept in its own dict rather than in the
         # tuple above because ``_tokens``' three-element contract is what five other methods
         # unpack, and a fourth element would break them for a reader that never wants sections.
-        self._page_snapshots: Dict[int, Tuple[float, Dict[str, pd.DataFrame]]] = {}
+        self._page_snapshots: dict[int, tuple[float, dict[str, pd.DataFrame]]] = {}
         #: How the most recent :meth:`resolve_any` resolved its symbol — ``"sitemap"``,
         #: ``"member_search"`` or ``"skipped_robots_disallowed"``. Written on every call so the
         #: degradation is recorded rather than inferred from a missing result. Read it; do not set
         #: it.
-        self.symbol_resolution: Optional[str] = None
+        self.symbol_resolution: str | None = None
         #: Every HTTP request this client has actually attempted, including retries and including
         #: the ones a section method spends resolving a symbol. It exists because a section frame's
         #: note used to claim "fetched in one request" as a constant, which is only true for a warm
@@ -3431,8 +3429,8 @@ class TrendlyneClient:
         #: robots-gated ``/member/`` route. A caller counting their WAF budget needs the number, not
         #: the claim.
         self._request_count: int = 0
-        self._pool: Optional[LoopClientPool] = None
-        self._pool_config: Optional[Tuple[float, Optional[str], Optional[httpx.AsyncBaseTransport]]] = None
+        self._pool: LoopClientPool | None = None
+        self._pool_config: tuple[float, str | None, httpx.AsyncBaseTransport | None] | None = None
 
     def _get_pool(self) -> LoopClientPool:
         config = (self.timeout, self.proxy, self.transport)
@@ -3465,10 +3463,10 @@ class TrendlyneClient:
 
     def _require_member_search(
         self,
-        allowed: Optional[bool],
+        allowed: bool | None,
         *,
         full: bool = False,
-        allow_full: Optional[bool] = None,
+        allow_full: bool | None = None,
     ) -> None:
         """Refuse a robots-disallowed request, naming the conflict and the switch.
 
@@ -3529,7 +3527,7 @@ class TrendlyneClient:
 
     # ---------------------------------------------------------------- internals
 
-    def _headers(self, referer: Optional[str] = None, *, xhr: bool = False) -> Dict[str, str]:
+    def _headers(self, referer: str | None = None, *, xhr: bool = False) -> dict[str, str]:
         """
         Args:
             referer: Sent verbatim when given. Required by ``/mapp/v1/`` routes (see the module
@@ -3561,7 +3559,7 @@ class TrendlyneClient:
         return path if path.startswith("http") else f"{self.BASE_URL}{path}"
 
     async def _send(
-        self, path: str, *, referer: Optional[str] = None, xhr: bool = False
+        self, path: str, *, referer: str | None = None, xhr: bool = False
     ) -> httpx.Response:
         """GET with pacing and retry. Returns the 200 response or raises a typed error.
 
@@ -3572,8 +3570,8 @@ class TrendlyneClient:
         independently of the code it returns.
         """
         url = self._absolute(path)
-        last_error: Optional[Exception] = None
-        last_response_error: Optional[TrendlyneError] = None
+        last_error: Exception | None = None
+        last_response_error: TrendlyneError | None = None
 
         for attempt in range(self.max_retries):
             await self._throttle_pacing()
@@ -3690,12 +3688,12 @@ class TrendlyneClient:
             f"{last_error}"
         ) from last_error
 
-    async def _get_text(self, path: str, *, referer: Optional[str] = None) -> str:
+    async def _get_text(self, path: str, *, referer: str | None = None) -> str:
         response = await self._send(path, referer=referer)
         return response.text
 
     async def _get_json(
-        self, path: str, *, referer: Optional[str] = None, xhr: bool = False
+        self, path: str, *, referer: str | None = None, xhr: bool = False
     ) -> Any:
         response = await self._send(path, referer=referer, xhr=xhr)
         try:
@@ -3718,7 +3716,7 @@ class TrendlyneClient:
     # ------------------------------------------------------------------ public I/O
 
     async def fetch_text_async(
-        self, path: str, *, referer: Optional[str] = None
+        self, path: str, *, referer: str | None = None
     ) -> str:
         """GET a path and return the raw body. The primitive every sibling module builds on.
 
@@ -3741,12 +3739,12 @@ class TrendlyneClient:
         """
         return await self._get_text(path, referer=referer)
 
-    def fetch_text(self, path: str, *, referer: Optional[str] = None) -> str:
+    def fetch_text(self, path: str, *, referer: str | None = None) -> str:
         """Sync variant of :meth:`fetch_text_async`."""
         return _run_async(self.fetch_text_async(path, referer=referer))
 
     async def fetch_json_async(
-        self, path: str, *, referer: Optional[str] = None, xhr: bool = False
+        self, path: str, *, referer: str | None = None, xhr: bool = False
     ) -> Any:
         """GET a path and decode JSON, raising a typed error on a non-JSON body.
 
@@ -3759,7 +3757,7 @@ class TrendlyneClient:
         """
         return await self._get_json(path, referer=referer, xhr=xhr)
 
-    def fetch_json(self, path: str, *, referer: Optional[str] = None) -> Any:
+    def fetch_json(self, path: str, *, referer: str | None = None) -> Any:
         """Sync variant of :meth:`fetch_json_async`."""
         return _run_async(self.fetch_json_async(path, referer=referer))
 
@@ -3790,7 +3788,7 @@ class TrendlyneClient:
             self._tokens.clear()
             self._page_snapshots.clear()
 
-    def _cached_index(self) -> Optional[Dict[str, TrendlyneSymbol]]:
+    def _cached_index(self) -> dict[str, TrendlyneSymbol] | None:
         with self._state_lock:
             if self._index is None or self.index_ttl_seconds <= 0.0:
                 return None
@@ -3800,7 +3798,7 @@ class TrendlyneClient:
 
     async def symbol_index_async(
         self, *, force_refresh: bool = False
-    ) -> Dict[str, TrendlyneSymbol]:
+    ) -> dict[str, TrendlyneSymbol]:
         """The ``symbol -> TrendlyneSymbol`` index, from memory or from the sitemap.
 
         The live document holds 5,922 entries in 831 KB. A benign race can issue two GETs when
@@ -3845,12 +3843,12 @@ class TrendlyneClient:
                 logger.warning("trendlyne sitemap cache write failed; continuing.", exc_info=True)
         return index
 
-    def symbol_index(self, *, force_refresh: bool = False) -> Dict[str, TrendlyneSymbol]:
+    def symbol_index(self, *, force_refresh: bool = False) -> dict[str, TrendlyneSymbol]:
         """Sync variant of :meth:`symbol_index_async`."""
         return _run_async(self.symbol_index_async(force_refresh=force_refresh))
 
     @property
-    def index_size(self) -> Optional[int]:
+    def index_size(self) -> int | None:
         """Number of symbols in the cached index, or ``None`` if it has not been loaded."""
         with self._state_lock:
             return None if self._index is None else len(self._index)
@@ -3901,7 +3899,7 @@ class TrendlyneClient:
         """Sync variant of :meth:`resolve_async`."""
         return _run_async(self.resolve_async(symbol))
 
-    async def search_async(self, query: str, limit: int = 10) -> List[TrendlyneSymbol]:
+    async def search_async(self, query: str, limit: int = 10) -> list[TrendlyneSymbol]:
         """Substring search over the **local** index — no request beyond loading the sitemap.
 
         The sitemap's symbol segment is trendlyne's own key and is not always a ticker: the live
@@ -3928,15 +3926,15 @@ class TrendlyneClient:
                 partial.append(record)
         return (exact + partial)[: max(1, int(limit))]
 
-    def search(self, query: str, limit: int = 10) -> List[TrendlyneSymbol]:
+    def search(self, query: str, limit: int = 10) -> list[TrendlyneSymbol]:
         """Sync variant of :meth:`search_async`."""
         return _run_async(self.search_async(query, limit=limit))
 
     # ------------------------------------------------------- remote symbol search
 
     async def search_remote_async(
-        self, query: str, *, limit: int = 10, allow_member_search: Optional[bool] = None
-    ) -> List[TrendlyneSymbol]:
+        self, query: str, *, limit: int = 10, allow_member_search: bool | None = None
+    ) -> list[TrendlyneSymbol]:
         """Resolve a symbol through trendlyne's own **remote** autocomplete. **Opt-in; off by
         default, because robots.txt disallows it.**
 
@@ -3993,7 +3991,7 @@ class TrendlyneClient:
                 f"First 200 chars: {str(payload)[:200]!r}"
             )
 
-        out: List[TrendlyneSymbol] = []
+        out: list[TrendlyneSymbol] = []
         for item in payload:
             if not isinstance(item, dict) or "k" not in item:
                 # The no-match sentinel, or a record without an id. Skip rather than invent one.
@@ -4012,8 +4010,8 @@ class TrendlyneClient:
         return out
 
     def search_remote(
-        self, query: str, *, limit: int = 10, allow_member_search: Optional[bool] = None
-    ) -> List[TrendlyneSymbol]:
+        self, query: str, *, limit: int = 10, allow_member_search: bool | None = None
+    ) -> list[TrendlyneSymbol]:
         """Sync variant of :meth:`search_remote_async`."""
         return _run_async(
             self.search_remote_async(query, limit=limit, allow_member_search=allow_member_search)
@@ -4026,9 +4024,9 @@ class TrendlyneClient:
         query: str,
         *,
         limit: int = 10,
-        allow_member_search: Optional[bool] = None,
-        allow_full_search: Optional[bool] = None,
-    ) -> List[TrendlyneSymbol]:
+        allow_member_search: bool | None = None,
+        allow_full_search: bool | None = None,
+    ) -> list[TrendlyneSymbol]:
         """Search trendlyne's **richer** autocomplete, which says what each hit *is*.
         **Still opt-in twice**, even though the plain route beneath it is now open by default.
 
@@ -4113,7 +4111,7 @@ class TrendlyneClient:
                 f"First 200 chars: {str(payload)[:200]!r}"
             )
 
-        out: List[TrendlyneSymbol] = []
+        out: list[TrendlyneSymbol] = []
         for item in payload:
             if not isinstance(item, dict) or "k" not in item:
                 # The no-match sentinel, or a record without an id. Skip rather than invent one.
@@ -4148,9 +4146,9 @@ class TrendlyneClient:
         query: str,
         *,
         limit: int = 10,
-        allow_member_search: Optional[bool] = None,
-        allow_full_search: Optional[bool] = None,
-    ) -> List[TrendlyneSymbol]:
+        allow_member_search: bool | None = None,
+        allow_full_search: bool | None = None,
+    ) -> list[TrendlyneSymbol]:
         """Sync variant of :meth:`search_full_async`."""
         return _run_async(
             self.search_full_async(
@@ -4162,7 +4160,7 @@ class TrendlyneClient:
         )
 
     async def resolve_any_async(
-        self, symbol: str, *, allow_member_search: Optional[bool] = None
+        self, symbol: str, *, allow_member_search: bool | None = None
     ) -> TrendlyneSymbol:
         """Resolve via the sitemap index first, then fall back to the remote search — **if that is
         allowed**.
@@ -4268,7 +4266,7 @@ class TrendlyneClient:
         )
 
     def resolve_any(
-        self, symbol: str, *, allow_member_search: Optional[bool] = None
+        self, symbol: str, *, allow_member_search: bool | None = None
     ) -> TrendlyneSymbol:
         """Sync variant of :meth:`resolve_any_async`."""
         return _run_async(
@@ -4279,7 +4277,7 @@ class TrendlyneClient:
 
     async def ohlc_token_async(
         self, symbol: str, *, force_refresh: bool = False
-    ) -> Tuple[str, Dict[str, TrendlyneGroup]]:
+    ) -> tuple[str, dict[str, TrendlyneGroup]]:
         """The per-symbol OHLC token **and** the symbol's classification, cached together.
 
         Costs one HTML request the first time per symbol and none afterwards. The token lives only
@@ -4343,7 +4341,7 @@ class TrendlyneClient:
         """Sync variant of :meth:`ohlc_token_async`, returning just the token."""
         return _run_async(self.ohlc_token_async(symbol, force_refresh=force_refresh))[0]
 
-    async def classification_async(self, symbol: str) -> Dict[str, TrendlyneGroup]:
+    async def classification_async(self, symbol: str) -> dict[str, TrendlyneGroup]:
         """The symbol's sector and industry, off the page the token fetch already makes.
 
         The strict door onto :func:`parse_classification`: a page with no classification breadcrumb
@@ -4367,7 +4365,7 @@ class TrendlyneClient:
             )
         return classification
 
-    def classification(self, symbol: str) -> Dict[str, TrendlyneGroup]:
+    def classification(self, symbol: str) -> dict[str, TrendlyneGroup]:
         """Sync variant of :meth:`classification_async`."""
         return _run_async(self.classification_async(symbol))
 
@@ -4477,7 +4475,7 @@ class TrendlyneClient:
 
     def _resolution_and_classification_attrs(
         self, classification: Mapping[str, "TrendlyneGroup"]
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """The sector/industry and resolver facts every OHLC frame carries.
 
         Two separate things travel here and they must not be conflated:
@@ -4495,7 +4493,7 @@ class TrendlyneClient:
 
         Written on every frame, values included, so a consumer can rely on the keys existing.
         """
-        extra: Dict[str, Any] = {
+        extra: dict[str, Any] = {
             "bfinance_trendlyne_symbol_resolution": self.symbol_resolution,
             "bfinance_trendlyne_classification": "absent" if not classification else "present",
         }
@@ -4605,7 +4603,7 @@ class TrendlyneClient:
         """Sync variant of :meth:`constituents_async`."""
         return _run_async(self.constituents_async(group))
 
-    async def taxonomy_async(self, group: TrendlyneGroup) -> Dict[str, TrendlyneGroup]:
+    async def taxonomy_async(self, group: TrendlyneGroup) -> dict[str, TrendlyneGroup]:
         """The complete sector and industry vocabulary, from **one** page fetch.
 
         The select carries the same 164 options on every group page, so any one of them will do —
@@ -4628,7 +4626,7 @@ class TrendlyneClient:
         """
         return parse_taxonomy(await self.group_page_async(group))
 
-    def taxonomy(self, group: TrendlyneGroup) -> Dict[str, TrendlyneGroup]:
+    def taxonomy(self, group: TrendlyneGroup) -> dict[str, TrendlyneGroup]:
         """Sync variant of :meth:`taxonomy_async`."""
         return _run_async(self.taxonomy_async(group))
 
@@ -4686,7 +4684,7 @@ class TrendlyneClient:
             f"this package failed to look."
         )
 
-    async def corporate_actions_async(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    async def corporate_actions_async(self, symbol: str) -> dict[str, pd.DataFrame]:
         """Bonus, dividend and every other corporate action, in one page fetch.
 
         Args:
@@ -4710,7 +4708,7 @@ class TrendlyneClient:
             retrieved_at=datetime.now(timezone.utc),
         )
 
-    def corporate_actions(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    def corporate_actions(self, symbol: str) -> dict[str, pd.DataFrame]:
         """Sync variant of :meth:`corporate_actions_async`."""
         return _run_async(self.corporate_actions_async(symbol))
 
@@ -4754,7 +4752,7 @@ class TrendlyneClient:
 
     async def _share_holding_html_async(
         self, record: TrendlyneSymbol, period: str
-    ) -> Tuple[str, str]:
+    ) -> tuple[str, str]:
         """The one share-holding fetch, behind the snapshot-only guard.
 
         The guard lives here rather than in :func:`build_path` because it is a property of the
@@ -4856,7 +4854,7 @@ class TrendlyneClient:
         """Sync variant of :meth:`share_holding_async`."""
         return _run_async(self.share_holding_async(symbol, period=period))
 
-    async def share_holding_holders_async(self, symbol: str) -> List[pd.DataFrame]:
+    async def share_holding_holders_async(self, symbol: str) -> list[pd.DataFrame]:
         """The per-category holder tables from the same ``latest`` page.
 
         Args:
@@ -4880,7 +4878,7 @@ class TrendlyneClient:
         html, path = await self._share_holding_html_async(record, SNAPSHOT_PERIOD)
         tables = share_holding_tables(html)
         retrieved_at = datetime.now(timezone.utc)
-        holders: List[pd.DataFrame] = []
+        holders: list[pd.DataFrame] = []
         for frame, category in zip(tables.holders, tables.categories):
             frame.attrs.update(
                 build_attrs(
@@ -4901,7 +4899,7 @@ class TrendlyneClient:
             holders.append(frame)
         return holders
 
-    def share_holding_holders(self, symbol: str) -> List[pd.DataFrame]:
+    def share_holding_holders(self, symbol: str) -> list[pd.DataFrame]:
         """Sync variant of :meth:`share_holding_holders_async`."""
         return _run_async(self.share_holding_holders_async(symbol))
 
@@ -5150,7 +5148,7 @@ class TrendlyneClient:
         """Sync variant of :meth:`monthly_mf_holdings_async`."""
         return _run_async(self.monthly_mf_holdings_async(symbol, period=period))
 
-    async def buy_sell_zone_async(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    async def buy_sell_zone_async(self, symbol: str) -> dict[str, pd.DataFrame]:
         """The PE-band grid on both bases: standalone and consolidated.
 
         Returns:
@@ -5168,7 +5166,7 @@ class TrendlyneClient:
         path = build_path("buy_sell_zone_page", record)
         html = await self._get_text(path)
         retrieved_at = datetime.now(timezone.utc)
-        results: Dict[str, pd.DataFrame] = {}
+        results: dict[str, pd.DataFrame] = {}
         for basis, table in buy_sell_zone_tables(html).items():
             frame = table.frame
             frame.attrs.update(
@@ -5191,11 +5189,11 @@ class TrendlyneClient:
             results[basis] = frame
         return results
 
-    def buy_sell_zone(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    def buy_sell_zone(self, symbol: str) -> dict[str, pd.DataFrame]:
         """Sync variant of :meth:`buy_sell_zone_async`."""
         return _run_async(self.buy_sell_zone_async(symbol))
 
-    async def swot_async(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    async def swot_async(self, symbol: str) -> dict[str, pd.DataFrame]:
         """The SWOT widget's fact tables, keyed by their tab pane.
 
         Returns:
@@ -5219,7 +5217,7 @@ class TrendlyneClient:
             retrieved_at=datetime.now(timezone.utc),
         )
 
-    def swot(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    def swot(self, symbol: str) -> dict[str, pd.DataFrame]:
         """Sync variant of :meth:`swot_async`."""
         return _run_async(self.swot_async(symbol))
 
@@ -5230,8 +5228,8 @@ class TrendlyneClient:
     # because a failed request on these routes arrives as a 200 with an empty body.
 
     async def adv_technical_analysis_async(
-        self, symbol: str, *, _record: Optional[TrendlyneSymbol] = None
-    ) -> Dict[str, Any]:
+        self, symbol: str, *, _record: TrendlyneSymbol | None = None
+    ) -> dict[str, Any]:
         """The advanced technical analysis, as the vendor's own parameter mapping.
 
         This is the robots-clean sibling of the ``/equity/technical-analysis-*`` **page**, which
@@ -5269,7 +5267,7 @@ class TrendlyneClient:
             )
         return body["parameters"]
 
-    def adv_technical_analysis(self, symbol: str) -> Dict[str, Any]:
+    def adv_technical_analysis(self, symbol: str) -> dict[str, Any]:
         """Sync variant of :meth:`adv_technical_analysis_async`."""
         return _run_async(self.adv_technical_analysis_async(symbol))
 
@@ -5302,8 +5300,8 @@ class TrendlyneClient:
         return _run_async(self.technical_signals_async(symbol))
 
     async def overview_second_part_async(
-        self, symbol: str, *, _record: Optional[TrendlyneSymbol] = None
-    ) -> Dict[str, Any]:
+        self, symbol: str, *, _record: TrendlyneSymbol | None = None
+    ) -> dict[str, Any]:
         """The company and corporate-events JSON behind ``/equity/about/``.
 
         The about page itself renders client-side and carries **zero** server-rendered tables;
@@ -5332,11 +5330,11 @@ class TrendlyneClient:
             payload, context=f"the overview-second-part payload for {record.symbol}"
         )
 
-    def overview_second_part(self, symbol: str) -> Dict[str, Any]:
+    def overview_second_part(self, symbol: str) -> dict[str, Any]:
         """Sync variant of :meth:`overview_second_part_async`."""
         return _run_async(self.overview_second_part_async(symbol))
 
-    async def events_async(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    async def events_async(self, symbol: str) -> dict[str, pd.DataFrame]:
         """Board meetings, dividends, bonuses, splits and rights, as five frames.
 
         One request. Each frame's columns are its block's own ``unique_name`` keys, and a block the
@@ -5352,7 +5350,7 @@ class TrendlyneClient:
             retrieved_at=datetime.now(timezone.utc),
         )
 
-    def events(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    def events(self, symbol: str) -> dict[str, pd.DataFrame]:
         """Sync variant of :meth:`events_async`."""
         return _run_async(self.events_async(symbol))
 
@@ -5376,8 +5374,8 @@ class TrendlyneClient:
         return _run_async(self.company_overview_async(symbol))
 
     async def price_performance_async(
-        self, symbol: str, *, _record: Optional[TrendlyneSymbol] = None
-    ) -> Dict[str, Any]:
+        self, symbol: str, *, _record: TrendlyneSymbol | None = None
+    ) -> dict[str, Any]:
         """Returns comparison, seasonality and daily bars, as the vendor's own body mapping.
 
         Args:
@@ -5404,7 +5402,7 @@ class TrendlyneClient:
             payload, context=f"the price-performance payload for {record.symbol}"
         )
 
-    def price_performance(self, symbol: str) -> Dict[str, Any]:
+    def price_performance(self, symbol: str) -> dict[str, Any]:
         """Sync variant of :meth:`price_performance_async`."""
         return _run_async(self.price_performance_async(symbol))
 
@@ -5429,7 +5427,7 @@ class TrendlyneClient:
 
     async def stock_page_snapshot_async(
         self, symbol: str, *, force_refresh: bool = False
-    ) -> Dict[str, pd.DataFrame]:
+    ) -> dict[str, pd.DataFrame]:
         """Six sections of the symbol page, for **no request of their own**.
 
         The OHLC token lives in the symbol page, so :meth:`ohlc` already downloads that page and
@@ -5484,7 +5482,7 @@ class TrendlyneClient:
                 )
             frames = entry[1]
         spent = self._request_count - before
-        out: Dict[str, pd.DataFrame] = {}
+        out: dict[str, pd.DataFrame] = {}
         for key, frame in frames.items():
             copy = frame.copy()
             copy.attrs = dict(frame.attrs)
@@ -5494,7 +5492,7 @@ class TrendlyneClient:
 
     def stock_page_snapshot(
         self, symbol: str, *, force_refresh: bool = False
-    ) -> Dict[str, pd.DataFrame]:
+    ) -> dict[str, pd.DataFrame]:
         """Sync variant of :meth:`stock_page_snapshot_async`."""
         return _run_async(
             self.stock_page_snapshot_async(symbol, force_refresh=force_refresh)
@@ -5502,7 +5500,7 @@ class TrendlyneClient:
 
 
 #: Shared client for the module-level shortcuts. Created on first use, never at import.
-_DEFAULT_CLIENT: Optional[TrendlyneClient] = None
+_DEFAULT_CLIENT: TrendlyneClient | None = None
 
 
 def _default_client() -> TrendlyneClient:
@@ -5548,6 +5546,6 @@ def resolve(symbol: str) -> TrendlyneSymbol:
     return _default_client().resolve(symbol)
 
 
-def symbol_index(*, force_refresh: bool = False) -> Dict[str, TrendlyneSymbol]:
+def symbol_index(*, force_refresh: bool = False) -> dict[str, TrendlyneSymbol]:
     """Module-level shortcut for :meth:`TrendlyneClient.symbol_index`."""
     return _default_client().symbol_index(force_refresh=force_refresh)

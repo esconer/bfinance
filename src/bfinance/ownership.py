@@ -221,7 +221,7 @@ import random
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, Dict, List, NoReturn, Optional, Sequence, Tuple, Union
+from typing import Any, NoReturn, Sequence, Union
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -381,7 +381,7 @@ _UPSTREAM_TS_RE = re.compile(
 _UPSTREAM_ELAPSED_RE = re.compile(r"^(\d{1,2}):(\d{2}):(\d{2})$")
 
 
-def normalise_upstream_date(value: Any, *, with_clock: bool = False) -> Optional[pd.Timestamp]:
+def normalise_upstream_date(value: Any, *, with_clock: bool = False) -> pd.Timestamp | None:
     """Parse any of :data:`UPSTREAM_DATE`, :data:`UPSTREAM_DATETIME`, :data:`UPSTREAM_DEAL_DATE`.
 
     One function for all three spellings, on purpose: the payloads disagree about case and about
@@ -439,7 +439,7 @@ def normalise_upstream_date(value: Any, *, with_clock: bool = False) -> Optional
     return stamp + pd.Timedelta(hours=int(hours), minutes=int(minutes), seconds=int(seconds))
 
 
-def _parse_request_date(value: Any) -> Optional[pd.Timestamp]:
+def _parse_request_date(value: Any) -> pd.Timestamp | None:
     """Parse a **caller-supplied** date argument. Upstream spellings first, ISO as a fallback.
 
     Kept separate from :func:`normalise_upstream_date` on purpose. That function's contract is
@@ -463,7 +463,7 @@ def _parse_request_date(value: Any) -> Optional[pd.Timestamp]:
     return parsed
 
 
-def parse_broadcast_lag(value: Any) -> Optional[float]:
+def parse_broadcast_lag(value: Any) -> float | None:
     """``timeDifference`` as elapsed **seconds**, or ``None``.
 
     ``timeDifference`` is a duration, not a timestamp, and that is measured rather than assumed:
@@ -490,7 +490,7 @@ def parse_broadcast_lag(value: Any) -> Optional[float]:
     return float(hours * 3600 + minutes * 60 + seconds)
 
 
-def _clean_text(value: Any) -> Optional[str]:
+def _clean_text(value: Any) -> str | None:
     """``None`` for JSON null and for every sentinel in :data:`ABSENT_SENTINELS`; else stripped text."""
     if value is None:
         return None
@@ -498,7 +498,7 @@ def _clean_text(value: Any) -> Optional[str]:
     return None if text in ABSENT_SENTINELS else text
 
 
-def _to_float(value: Any) -> Optional[float]:
+def _to_float(value: Any) -> float | None:
     """Best-effort float. Never raises: an unparseable amount is ``None`` and is counted."""
     if value is None or isinstance(value, bool):
         return None
@@ -513,7 +513,7 @@ def _to_float(value: Any) -> Optional[float]:
         return None
 
 
-def _to_int(value: Any) -> Optional[int]:
+def _to_int(value: Any) -> int | None:
     """Best-effort int for a share count. ``None`` on anything that is not a whole number."""
     number = _to_float(value)
     if number is None:
@@ -524,7 +524,7 @@ def _to_int(value: Any) -> Optional[int]:
 # ================================================================== group 1: shareholding
 
 #: Output columns of :func:`parse_shareholding`, in order. The as-of date is the index.
-SHAREHOLDING_COLUMNS: Tuple[str, ...] = (
+SHAREHOLDING_COLUMNS: tuple[str, ...] = (
     "Symbol", "Company", "PromoterPct", "PublicPct", "EmployeeTrusts",
     "Revised", "RevisedStatus", "RevisedDate", "RevisionDate",
     "RevisedRemark", "RevisionRemark", "SubmissionDate", "BroadcastAt",
@@ -536,7 +536,7 @@ SHAREHOLDING_COLUMNS: Tuple[str, ...] = (
 #: Which upstream key feeds which column. A ``None`` value is a key this module **saw and chose
 #: not to map**, which is a decision on the record rather than a gap — and a key absent from this
 #: dict entirely is an upstream key this module has never seen, which is the loud signal.
-SHAREHOLDING_KEY_MAP: Dict[str, Optional[str]] = {
+SHAREHOLDING_KEY_MAP: dict[str, str | None] = {
     "symbol": "Symbol",
     "name": "Company",
     "pr_and_prgrp": "PromoterPct",
@@ -573,14 +573,14 @@ SHAREHOLDING_KEY_MAP: Dict[str, Optional[str]] = {
 }
 
 #: Columns carrying a date parsed with :data:`UPSTREAM_DATE` / :data:`UPSTREAM_DATETIME`.
-SHAREHOLDING_DATE_COLUMNS: Tuple[str, ...] = (
+SHAREHOLDING_DATE_COLUMNS: tuple[str, ...] = (
     "AsOf", "SubmissionDate", "RevisedDate", "RevisionDate",
 )
-SHAREHOLDING_CLOCK_COLUMNS: Tuple[str, ...] = ("BroadcastAt", "SystemAt")
+SHAREHOLDING_CLOCK_COLUMNS: tuple[str, ...] = ("BroadcastAt", "SystemAt")
 
 #: Declared units. Each is measured, or labelled ``UNDECLARED``/``DERIVED`` because it cannot be.
 #: See the module docstring for the measurement behind every line.
-UNITS: Dict[str, Dict[str, str]] = {
+UNITS: dict[str, dict[str, str]] = {
     "shareholding": {
         "PromoterPct": (
             "percent_of_total_shares; measured: PromoterPct + PublicPct == 100.00 on all 22 "
@@ -635,7 +635,7 @@ SHAREHOLDING_LAST_OBSERVED_DATE = "2026-06-30"
 
 #: Filings in the captured RELIANCE series whose ``date`` is not a calendar quarter end. **Two**,
 #: not one: a parser that assumes one row per calendar quarter loses both.
-SHAREHOLDING_OFF_CYCLE_DATES: Tuple[str, ...] = ("2021-12-08", "2024-10-29")
+SHAREHOLDING_OFF_CYCLE_DATES: tuple[str, ...] = ("2021-12-08", "2024-10-29")
 
 
 def validate_index(index: str) -> str:
@@ -655,7 +655,7 @@ def validate_index(index: str) -> str:
     return clean
 
 
-def shareholding_url(symbol: Optional[str] = None, index: str = "equities") -> str:
+def shareholding_url(symbol: str | None = None, index: str = "equities") -> str:
     """Build the shareholding request URL. Pure and offline — no request is issued.
 
     ``symbol=None`` omits the parameter, which is the only way to ask for more than one company.
@@ -672,7 +672,7 @@ def shareholding_url(symbol: Optional[str] = None, index: str = "equities") -> s
     return f"{BASE_URL}{SHAREHOLDING_API_PATH}?" + "&".join(parts)
 
 
-def shareholding_rows(payload: Any, url: str = "") -> List[Dict[str, Any]]:
+def shareholding_rows(payload: Any, url: str = "") -> list[dict[str, Any]]:
     """Normalise the shareholding payload into row dicts.
 
     **The measured shape is a bare JSON array.** ``resp.json()["data"]`` raises ``TypeError``
@@ -711,7 +711,7 @@ def shareholding_rows(payload: Any, url: str = "") -> List[Dict[str, Any]]:
 def parse_shareholding(
     payload: Any,
     *,
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     url: str = "",
 ) -> pd.DataFrame:
     """Turn a raw shareholding payload into the parsed frame. Pure — no network, no clock.
@@ -739,9 +739,9 @@ def parse_shareholding(
     place in this module where a value is deliberately lost — stated here rather than discovered.
     """
     rows = shareholding_rows(payload, url=url)
-    records: List[Dict[str, Any]] = []
-    undated: List[str] = []
-    unparsed: List[str] = []
+    records: list[dict[str, Any]] = []
+    undated: list[str] = []
+    unparsed: list[str] = []
 
     for row in rows:
         as_of_raw = row.get("date")
@@ -898,17 +898,17 @@ class DealsSnapshotMismatch(ValueError):
 
 
 #: The three kinds, in the order the payload lists them.
-DEAL_KINDS: Tuple[str, ...] = ("bulk", "short", "block")
+DEAL_KINDS: tuple[str, ...] = ("bulk", "short", "block")
 
 #: ``kind`` -> the array of rows for that kind.
-DEAL_ARRAY_KEYS: Dict[str, str] = {
+DEAL_ARRAY_KEYS: dict[str, str] = {
     "bulk": "BULK_DEALS_DATA",
     "short": "SHORT_DEALS_DATA",
     "block": "BLOCK_DEALS_DATA",
 }
 
 #: ``kind`` -> its row-count counter. The value is a **string** on all three kinds.
-DEAL_COUNTER_KEYS: Dict[str, str] = {
+DEAL_COUNTER_KEYS: dict[str, str] = {
     "bulk": "BULK_DEALS",
     "short": "SHORT_DEALS",
     "block": "BLOCK_DEALS",
@@ -916,7 +916,7 @@ DEAL_COUNTER_KEYS: Dict[str, str] = {
 
 #: Output columns of :func:`parse_deals`. The per-row ``date`` is the index — **not**
 #: ``as_on_date`` — because ``as_on_date`` does not cover the short deals.
-DEAL_COLUMNS: Tuple[str, ...] = (
+DEAL_COLUMNS: tuple[str, ...] = (
     "Kind", "Symbol", "Name", "Side", "ClientName", "Qty", "WATP", "NotionalCr", "Remarks",
 )
 
@@ -934,10 +934,10 @@ DEALS_AS_ON_DATE_KEY = "as_on_date"
 #: density can be about. ``Qty`` is not among them: every row in the capture carries a quantity,
 #: on every kind. ``NotionalCr`` is excluded because it is derived and inherits ``WATP``'s nulls,
 #: so counting it would double-count a price that was never sent.
-DEAL_NULLABLE_SOURCE_COLUMNS: Tuple[str, ...] = ("Side", "ClientName", "WATP", "Remarks")
+DEAL_NULLABLE_SOURCE_COLUMNS: tuple[str, ...] = ("Side", "ClientName", "WATP", "Remarks")
 
 
-def _frame_null_density(frame: pd.DataFrame, kinds: Sequence[str]) -> Dict[str, float]:
+def _frame_null_density(frame: pd.DataFrame, kinds: Sequence[str]) -> dict[str, float]:
     """Null share of :data:`DEAL_NULLABLE_SOURCE_COLUMNS` per kind, on the **parsed frame**.
 
     Reported beside the payload-level figure because the two are different numbers whenever a
@@ -951,7 +951,7 @@ def _frame_null_density(frame: pd.DataFrame, kinds: Sequence[str]) -> Dict[str, 
     which is a 1.25 "share" of nulls, a number that cannot mean anything and is exactly the sort
     of thing a division-by-the-wrong-denominator produces.
     """
-    out: Dict[str, float] = {}
+    out: dict[str, float] = {}
     columns = list(DEAL_NULLABLE_SOURCE_COLUMNS)
     for kind in kinds:
         if frame.empty:
@@ -973,8 +973,8 @@ def parse_deals(
     payload: Any,
     *,
     url: str = "",
-    kinds: Optional[Sequence[str]] = None,
-    expected_date: Optional[Union[str, pd.Timestamp]] = None,
+    kinds: Sequence[str] | None = None,
+    expected_date: Union[str, pd.Timestamp] | None = None,
 ) -> pd.DataFrame:
     """All three deal kinds out of **one** request. Pure — no network, no clock.
 
@@ -1027,14 +1027,14 @@ def parse_deals(
                 f"silently answered with today's data."
             )
 
-    records: List[Dict[str, Any]] = []
-    observed_counts: Dict[str, int] = {}
-    declared_raw: Dict[str, Optional[str]] = {}
-    declared: Dict[str, Optional[int]] = {}
-    unparsed_dates: List[str] = []
-    null_cells: Dict[str, int] = {}
-    total_cells: Dict[str, int] = {}
-    all_null_columns: Dict[str, List[str]] = {}
+    records: list[dict[str, Any]] = []
+    observed_counts: dict[str, int] = {}
+    declared_raw: dict[str, str | None] = {}
+    declared: dict[str, int | None] = {}
+    unparsed_dates: list[str] = []
+    null_cells: dict[str, int] = {}
+    total_cells: dict[str, int] = {}
+    all_null_columns: dict[str, list[str]] = {}
 
     for kind in wanted:
         array_key = DEAL_ARRAY_KEYS[kind]
@@ -1052,7 +1052,7 @@ def parse_deals(
             )
         observed_counts[kind] = len(raw_rows)
 
-        kind_nulls: Dict[str, int] = {}
+        kind_nulls: dict[str, int] = {}
         kind_total = 0
         for row in raw_rows:
             if not isinstance(row, dict):
@@ -1133,7 +1133,7 @@ def parse_deals(
         )
 
     off_as_on = 0
-    dates_seen: List[str] = []
+    dates_seen: list[str] = []
     if not frame.empty:
         per_row_dates = frame.index.dropna()
         if not per_row_dates.empty:
@@ -1186,7 +1186,7 @@ def parse_deals(
     return frame
 
 
-def deal_counts(frame: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
+def deal_counts(frame: pd.DataFrame) -> dict[str, dict[str, Any]]:
     """Declared vs observed row count per kind, and whether they agree.
 
     ``{"bulk": {"declared": 237, "declared_raw": "237", "observed": 237, "agrees": True}, ...}``
@@ -1202,7 +1202,7 @@ def deal_counts(frame: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
     declared = frame.attrs.get("bfinance_deals_counts_declared", {})
     declared_raw = frame.attrs.get("bfinance_deals_counts_declared_raw", {})
     observed = frame.attrs.get("bfinance_deals_counts_observed", {})
-    out: Dict[str, Dict[str, Any]] = {}
+    out: dict[str, dict[str, Any]] = {}
     for kind in frame.attrs.get("bfinance_deals_kinds", DEAL_KINDS):
         out[kind] = {
             "declared": declared.get(kind),
@@ -1286,11 +1286,11 @@ class PledgeProbe:
 
     reachable: bool
     row_count: int
-    observed_keys: Tuple[str, ...]
+    observed_keys: tuple[str, ...]
     row_schema_verified: bool
-    http_status: Optional[int] = None
-    url: Optional[str] = None
-    cache_status: Optional[str] = None
+    http_status: int | None = None
+    url: str | None = None
+    cache_status: str | None = None
     provenance: str = PROVENANCE_PLEDGE
     verdict: str = ""
 
@@ -1306,9 +1306,9 @@ class PledgeProbe:
 
 
 def pledge_url(
-    symbol: Optional[str] = None,
-    from_date: Optional[Union[str, pd.Timestamp]] = None,
-    to_date: Optional[Union[str, pd.Timestamp]] = None,
+    symbol: str | None = None,
+    from_date: Union[str, pd.Timestamp] | None = None,
+    to_date: Union[str, pd.Timestamp] | None = None,
     index: str = "equities",
 ) -> str:
     """Build the pledge probe URL. Pure and offline.
@@ -1337,8 +1337,8 @@ def probe_pledge_payload(
     payload: Any,
     *,
     url: str = "",
-    http_status: Optional[int] = None,
-    cache_status: Optional[str] = None,
+    http_status: int | None = None,
+    cache_status: str | None = None,
 ) -> PledgeProbe:
     """Describe a pledge payload's reachability and emptiness. **No row parsing.**
 
@@ -1431,7 +1431,7 @@ def fpi_ownership_status() -> FpiOwnershipStatus:
     return FPI_BLOCKED_STATUS
 
 
-def fpi_ownership(symbol: Optional[str] = None) -> NoReturn:
+def fpi_ownership(symbol: str | None = None) -> NoReturn:
     """Always raise :class:`FpiOwnershipUnavailableError`. **This function never requests.**
 
     There is no code path from here to a socket, and that is the point: a caller who asks for
@@ -1497,7 +1497,7 @@ class OwnershipClient:
     #: * ``pledge`` 24.0h — a 28-byte empty probe. Re-probing hourly would spend requests to
     #:   learn the same nothing; :func:`probe_pledge` is the thing to call when a fresh answer
     #:   matters, and it takes ``force_refresh``.
-    CATEGORY_TTL_HOURS: Dict[str, float] = {
+    CATEGORY_TTL_HOURS: dict[str, float] = {
         "shareholding": 24.0,
         "deals": 1.0,
         "pledge": 24.0,
@@ -1507,7 +1507,7 @@ class OwnershipClient:
         self,
         timeout: float = 30.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = 2500.0,
         prime_cookie_on_block: bool = True,
         cache_ttl_hours: float = 24.0,
@@ -1551,7 +1551,7 @@ class OwnershipClient:
         """The explicit TTL for a cache category, in hours. An unknown key raises."""
         return self.CATEGORY_TTL_HOURS[category]
 
-    def _headers(self, ajax: bool = True) -> Dict[str, str]:
+    def _headers(self, ajax: bool = True) -> dict[str, str]:
         headers = {
             "User-Agent": random.choice(USER_AGENTS),
             "Accept": "application/json, text/plain, */*" if ajax else "text/html,*/*;q=0.8",
@@ -1593,7 +1593,7 @@ class OwnershipClient:
         A 403/503 is treated as "possibly needs a session" rather than as a hard failure: the
         cookie is primed **once** and the request retried. Bounded — a second block raises.
         """
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
         blocked_retry_used = False
 
         # One extra slot beyond ``max_retries`` so the single 403/503 cookie-prime retry always
@@ -1658,7 +1658,7 @@ class OwnershipClient:
             f"NSE ownership feed failed after {self.max_retries} attempts: {url}"
         ) from last_error
 
-    def _cache_read(self, key: str) -> Tuple[Optional[Any], str]:
+    def _cache_read(self, key: str) -> tuple[Any | None, str]:
         """Read a cache entry and report *which* kind of miss it was.
 
         Returns ``(value, status)``, where ``status`` is the
@@ -1680,7 +1680,7 @@ class OwnershipClient:
 
     async def shareholding_patterns_async(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         index: str = "equities",
         force_refresh: bool = False,
     ) -> pd.DataFrame:
@@ -1724,7 +1724,7 @@ class OwnershipClient:
 
     def shareholding_patterns(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         index: str = "equities",
         force_refresh: bool = False,
     ) -> pd.DataFrame:
@@ -1735,8 +1735,8 @@ class OwnershipClient:
 
     async def deals_async(
         self,
-        kinds: Optional[Sequence[str]] = None,
-        expected_date: Optional[Union[str, pd.Timestamp]] = None,
+        kinds: Sequence[str] | None = None,
+        expected_date: Union[str, pd.Timestamp] | None = None,
         force_refresh: bool = False,
     ) -> pd.DataFrame:
         """Bulk, short and block deals for the whole market, from **one** request.
@@ -1778,8 +1778,8 @@ class OwnershipClient:
 
     def deals(
         self,
-        kinds: Optional[Sequence[str]] = None,
-        expected_date: Optional[Union[str, pd.Timestamp]] = None,
+        kinds: Sequence[str] | None = None,
+        expected_date: Union[str, pd.Timestamp] | None = None,
         force_refresh: bool = False,
     ) -> pd.DataFrame:
         """Sync variant of :meth:`deals_async`."""
@@ -1789,9 +1789,9 @@ class OwnershipClient:
 
     async def probe_pledge_async(
         self,
-        symbol: Optional[str] = None,
-        from_date: Optional[Union[str, pd.Timestamp]] = None,
-        to_date: Optional[Union[str, pd.Timestamp]] = None,
+        symbol: str | None = None,
+        from_date: Union[str, pd.Timestamp] | None = None,
+        to_date: Union[str, pd.Timestamp] | None = None,
         index: str = "equities",
         force_refresh: bool = False,
     ) -> PledgeProbe:
@@ -1823,9 +1823,9 @@ class OwnershipClient:
 
     def probe_pledge(
         self,
-        symbol: Optional[str] = None,
-        from_date: Optional[Union[str, pd.Timestamp]] = None,
-        to_date: Optional[Union[str, pd.Timestamp]] = None,
+        symbol: str | None = None,
+        from_date: Union[str, pd.Timestamp] | None = None,
+        to_date: Union[str, pd.Timestamp] | None = None,
         index: str = "equities",
         force_refresh: bool = False,
     ) -> PledgeProbe:
@@ -1835,7 +1835,7 @@ class OwnershipClient:
         )
 
 
-_DEFAULT_CLIENT: Optional[OwnershipClient] = None
+_DEFAULT_CLIENT: OwnershipClient | None = None
 
 
 def _default_client() -> OwnershipClient:
@@ -1849,7 +1849,7 @@ def _default_client() -> OwnershipClient:
 
 
 def shareholding_patterns(
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     index: str = "equities",
     force_refresh: bool = False,
 ) -> pd.DataFrame:
@@ -1862,7 +1862,7 @@ def shareholding_patterns(
 
 
 async def shareholding_patterns_async(
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     index: str = "equities",
     force_refresh: bool = False,
 ) -> pd.DataFrame:
@@ -1871,8 +1871,8 @@ async def shareholding_patterns_async(
 
 
 def deals(
-    kinds: Optional[Sequence[str]] = None,
-    expected_date: Optional[Union[str, pd.Timestamp]] = None,
+    kinds: Sequence[str] | None = None,
+    expected_date: Union[str, pd.Timestamp] | None = None,
     force_refresh: bool = False,
 ) -> pd.DataFrame:
     """Module-level shortcut for :meth:`OwnershipClient.deals`.
@@ -1884,8 +1884,8 @@ def deals(
 
 
 async def deals_async(
-    kinds: Optional[Sequence[str]] = None,
-    expected_date: Optional[Union[str, pd.Timestamp]] = None,
+    kinds: Sequence[str] | None = None,
+    expected_date: Union[str, pd.Timestamp] | None = None,
     force_refresh: bool = False,
 ) -> pd.DataFrame:
     """Async variant of :func:`deals`."""
@@ -1893,9 +1893,9 @@ async def deals_async(
 
 
 def probe_pledge(
-    symbol: Optional[str] = None,
-    from_date: Optional[Union[str, pd.Timestamp]] = None,
-    to_date: Optional[Union[str, pd.Timestamp]] = None,
+    symbol: str | None = None,
+    from_date: Union[str, pd.Timestamp] | None = None,
+    to_date: Union[str, pd.Timestamp] | None = None,
     index: str = "equities",
     force_refresh: bool = False,
 ) -> PledgeProbe:
@@ -1908,9 +1908,9 @@ def probe_pledge(
 
 
 async def probe_pledge_async(
-    symbol: Optional[str] = None,
-    from_date: Optional[Union[str, pd.Timestamp]] = None,
-    to_date: Optional[Union[str, pd.Timestamp]] = None,
+    symbol: str | None = None,
+    from_date: Union[str, pd.Timestamp] | None = None,
+    to_date: Union[str, pd.Timestamp] | None = None,
     index: str = "equities",
     force_refresh: bool = False,
 ) -> PledgeProbe:

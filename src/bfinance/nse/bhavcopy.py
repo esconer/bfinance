@@ -170,20 +170,21 @@ import time
 import weakref
 import zipfile
 from contextlib import asynccontextmanager
-from datetime import date as _date, datetime, timedelta
-from typing import Any, AsyncIterator, Dict, Iterable, List, Literal, Optional, Tuple, Union
+from datetime import date as _date
+from datetime import datetime, timedelta
+from typing import Any, AsyncIterator, Iterable, Literal, Union
 
 import httpx
 import pandas as pd
 
 from bfinance.utils.async_bridge import run_async as _run_async
-from bfinance.utils.http import is_html_holiday_payload
 from bfinance.utils.exceptions import (
     ParsingError,
     RateLimitExceededError,
     TickerNotFoundError,
     UpstreamServiceError,
 )
+from bfinance.utils.http import is_html_holiday_payload
 
 logger = logging.getLogger("bfinance")
 
@@ -204,7 +205,7 @@ SERIES_INCLUDED_ATTR = "bfinance_series_included"
 
 #: The OHLCV half of the output contract — the columns ``OHLCVEngine`` produces, which is what
 #: :mod:`bfinance.market.ohlcv` requires and checks for by name. :data:`COLUMNS` is the full set.
-OHLCV_COLUMNS: Tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
+OHLCV_COLUMNS: tuple[str, ...] = ("Open", "High", "Low", "Close", "Volume")
 
 #: The traded-value column. **Named to be unreadable as a currency.** ``Turnover`` would invite
 #: ``frame["Turnover"].sum()`` into a cost calculation; see the "turnover unit" section of the
@@ -214,7 +215,7 @@ TURNOVER_COLUMN = "TurnoverValue"
 #: Exact output contract of every frame this module returns. The OHLCV five, plus
 #: :data:`TURNOVER_COLUMN`. :mod:`bfinance.market.ohlcv` looks its five up **by name**, so the
 #: extra column is additive there and changes no existing value.
-COLUMNS: Tuple[str, ...] = OHLCV_COLUMNS + (TURNOVER_COLUMN,)
+COLUMNS: tuple[str, ...] = OHLCV_COLUMNS + (TURNOVER_COLUMN,)
 
 #: Attr carrying the unit of :data:`TURNOVER_COLUMN` for the file that was actually parsed.
 #: Present on every frame, including empty ones, so a consumer reads one key without branching.
@@ -244,7 +245,7 @@ VWAP_TOLERANCE = 1e-9
 UDIFF_CUTOFF = _date(2024, 1, 1)
 
 #: Accepted ``exchange`` values.
-EXCHANGES: Tuple[str, ...] = ("CM", "FO")
+EXCHANGES: tuple[str, ...] = ("CM", "FO")
 
 #: The series a **default** read covers: cash equities plus the trade-to-trade segment.
 #:
@@ -264,7 +265,7 @@ EXCHANGES: Tuple[str, ...] = ("CM", "FO")
 #: REITs (``RR``, ``EMBASSY`` at 365.26), SME (``SM``), structured notes (``BZ``/``E1``), NCDs
 #: (``N2``) and invit funds (``IV``). Measured same-day ``EQ``/``BE`` symbol overlap: **0**, on all
 #: 15 archives, so this union never creates a duplicate ``(Date, Symbol)``.
-EQUITY_SERIES: Tuple[str, ...] = ("EQ", "BE")
+EQUITY_SERIES: tuple[str, ...] = ("EQ", "BE")
 
 
 class _DefaultSeries(tuple):
@@ -298,7 +299,7 @@ def _resolve_default_series(series: Any, clean_exchange: str) -> SeriesSpec:
 #: BE 239, ST 84, GS 53, GB 40, BZ 27, IV 15, TB 14, RR 6) but it totals **59** distinct, where
 #: the file has **57**. A total that contradicts its own components is a transcription error, and
 #: is the reason this list is machine-derived.
-SERIES_MEASURED: Dict[str, Tuple[str, ...]] = {
+SERIES_MEASURED: dict[str, tuple[str, ...]] = {
     "2026-09-25": (
         "AL", "BE", "BL", "BZ", "E1", "EQ", "GB", "GS", "IV", "N0", "N1", "N2", "N3", "N4",
         "N5", "N6", "N7", "N8", "N9", "NA", "NC", "ND", "NE", "NF", "NG", "NH", "NJ", "NK",
@@ -318,7 +319,7 @@ SERIES_MEASURED: Dict[str, Tuple[str, ...]] = {
 #: Row counts per code, for the two days in :data:`SERIES_MEASURED`, counted from the same
 #: recorded files. Kept because the *proportions* are the argument for keeping the default narrow:
 #: on 2026-09-25, ``EQ``+``BE`` is 2,899 of 3,654 rows and everything the default rejects is 755.
-SERIES_ROW_COUNTS: Dict[str, Dict[str, int]] = {
+SERIES_ROW_COUNTS: dict[str, dict[str, int]] = {
     "2026-09-25": {
         "EQ": 2660, "SM": 380, "BE": 239, "ST": 84,
         "GS": 53, "GB": 40, "BZ": 27, "N0": 21,
@@ -389,11 +390,11 @@ SERIES_ROW_COUNTS: Dict[str, Dict[str, int]] = {
 #: 2028SR-III'`` (SGBJUN28 at 14,925.83), ``'GOI LOAN 6.67% 2050'`` (667GS2050 at 96.30),
 #: ``'GOI TBILL 364D-06/03/25'``, ``'UNSE RE NCD 0% SR.III'`` — prices that look like equities and
 #: would land in a portfolio as instruments, which is the reason the default filters at all.
-EQUITY_LIKE_SERIES: Tuple[str, ...] = ("BE", "BL", "BZ", "E1", "EQ", "IV", "RR", "SM", "ST", "SZ")
+EQUITY_LIKE_SERIES: tuple[str, ...] = ("BE", "BL", "BZ", "E1", "EQ", "IV", "RR", "SM", "ST", "SZ")
 
 #: The measured codes that are **debt** (or otherwise not a listed equity). The complement of
 #: :data:`EQUITY_LIKE_SERIES` within the union of :data:`SERIES_MEASURED`.
-DEBT_SERIES: Tuple[str, ...] = tuple(
+DEBT_SERIES: tuple[str, ...] = tuple(
     sorted(
         (set(SERIES_MEASURED["2026-09-25"]) | set(SERIES_MEASURED["2026-09-24"]))
         - set(EQUITY_LIKE_SERIES)
@@ -411,7 +412,7 @@ USER_AGENTS = [
 
 #: Map from a logical field to the *column name* upstream uses, per schema. Position is never
 #: used — see trap 1 in the module docstring.
-_SCHEMAS: Dict[str, Dict[str, Tuple[str, ...]]] = {
+_SCHEMAS: dict[str, dict[str, tuple[str, ...]]] = {
     "udiff": {
         "symbol": ("TckrSymb",),
         "series": ("SctySrs",),
@@ -451,7 +452,7 @@ _SCHEMAS: Dict[str, Dict[str, Tuple[str, ...]]] = {
 #: *settlement price*, a different quantity from traded value, and mapping it as turnover would
 #: produce ``3132.99 / 570504`` — a number ~1,000,000x too small, which no price-range assertion
 #: would flag because the result is small rather than large.
-UNMAPPED_COLUMNS: Dict[str, str] = {
+UNMAPPED_COLUMNS: dict[str, str] = {
     "SttlmPric": (
         "Settlement price, not traded value. Present and populated on cash rows; excluded "
         "deliberately."
@@ -462,10 +463,10 @@ UNMAPPED_COLUMNS: Dict[str, str] = {
 }
 
 #: Schema dispatch order. ``udiff`` is checked first; the two are disjoint by column name.
-_SCHEMA_ORDER: Tuple[str, ...] = ("udiff", "legacy")
+_SCHEMA_ORDER: tuple[str, ...] = ("udiff", "legacy")
 
 #: Date string format per schema (trap 5).
-_DATE_FORMATS: Dict[str, str] = {"udiff": "%Y-%m-%d", "legacy": "%d-%b-%Y"}
+_DATE_FORMATS: dict[str, str] = {"udiff": "%Y-%m-%d", "legacy": "%d-%b-%Y"}
 
 # Global pacing state shared across all client instances, ported from
 # ``bfinance.screener.client`` so concurrent clients respect one rate limit instead of
@@ -484,7 +485,7 @@ _SERIES_RE = re.compile(r"^[A-Z0-9]{1,4}$")
 #: instrument. Upper-cased before matching. Derived from the three recorded captures; every token
 #: here appears verbatim in at least one of them, and the test re-derives
 #: :data:`EQUITY_LIKE_SERIES` from these words rather than from the constant it checks.
-DEBT_NAME_TOKENS: Tuple[str, ...] = (
+DEBT_NAME_TOKENS: tuple[str, ...] = (
     "NCD", "GOLDBOND", "GOI", "TBILL", "LOAN", "BOND", "ZCB", "STRPP",
     "SR.", "SR ", "SR-", "T-BILL", "DEPOSIT", "PCD",
 )
@@ -493,7 +494,7 @@ DEBT_NAME_TOKENS: Tuple[str, ...] = (
 #: both (``'EDELAMC - BBETF0432'`` has no debt wording but a bare substring search for a short token
 #: would otherwise hit it — which is how ``CPSE ETF``, ``HDFCAMC HDFCPSUBK`` and ``KCPSUGARINDUS``
 #: were misread as debt during measurement).
-COMPANY_NAME_TOKENS: Tuple[str, ...] = (
+COMPANY_NAME_TOKENS: tuple[str, ...] = (
     "LIMITED", "LTD", "INC", "CORP", "PLC", "ETF", "FUND", "AMC", "REIT", "INVIT", "TRUST", "INDEX",
 )
 
@@ -541,7 +542,7 @@ def is_debt_instrument(name: str) -> bool:
     return bool(_COUPON_RE.search(text))
 
 
-def series_in_file(csv_text: str) -> Tuple[str, ...]:
+def series_in_file(csv_text: str) -> tuple[str, ...]:
     """Every series code present in one bhavcopy's CSV text, sorted.
 
     The measured answer to "what could I have asked for today", which is what makes an empty result
@@ -642,7 +643,7 @@ def validate_series(series: str) -> str:
 SeriesSpec = Union[None, str, Iterable[str]]
 
 
-def resolve_series(series: SeriesSpec) -> Optional[Tuple[str, ...]]:
+def resolve_series(series: SeriesSpec) -> tuple[str, ...] | None:
     """Normalise a ``series`` argument into the tuple of codes to keep, or ``None`` for "no filter".
 
     Three accepted shapes, all unambiguous:
@@ -671,7 +672,7 @@ def resolve_series(series: SeriesSpec) -> Optional[Tuple[str, ...]]:
             f"series must be None, a string, or an iterable of strings, got "
             f"{type(series).__name__}"
         ) from None
-    resolved: List[str] = []
+    resolved: list[str] = []
     for item in codes:
         if not isinstance(item, str):
             raise ValueError(
@@ -689,7 +690,7 @@ def resolve_series(series: SeriesSpec) -> Optional[Tuple[str, ...]]:
     return tuple(resolved)
 
 
-def series_request_attr(series: SeriesSpec) -> Union[None, str, Tuple[str, ...]]:
+def series_request_attr(series: SeriesSpec) -> Union[None, str, tuple[str, ...]]:
     """The value recorded in ``attrs['bfinance_series']``: what the *caller asked for*.
 
     A single string stays a string, because ``attrs['bfinance_series'] == 'GB'`` is an existing
@@ -760,7 +761,7 @@ def is_weekday(day: Union[str, _date, datetime, pd.Timestamp]) -> bool:
     return to_date(day).weekday() < 5
 
 
-def iter_trading_days(start, end) -> List[_date]:
+def iter_trading_days(start, end) -> list[_date]:
     """Every Mon-Fri day in ``[start, end]``, ascending.
 
     A *candidate* list, not the exchange calendar: NSE holidays are not bundled, so a holiday is
@@ -770,7 +771,7 @@ def iter_trading_days(start, end) -> List[_date]:
     first, last = to_date(start), to_date(end)
     if last < first:
         raise ValueError(f"end={last} is before start={first}")
-    days: List[_date] = []
+    days: list[_date] = []
     cursor = first
     while cursor <= last:
         if cursor.weekday() < 5:
@@ -782,7 +783,7 @@ def iter_trading_days(start, end) -> List[_date]:
 # ------------------------------------------------------------------ parsing
 
 
-def _detect_schema(columns: List[str]) -> str:
+def _detect_schema(columns: list[str]) -> str:
     """Identify the schema from the *presence of column names*, never from their count.
 
     ``_SCHEMAS[schema]["symbol"][0]`` plus the date column is enough: ``TckrSymb``/``TradDt``
@@ -827,7 +828,7 @@ def parse_bhavcopy(
     csv_text: str,
     *,
     series: SeriesSpec = EQUITY_SERIES,
-    schema: Optional[str] = None,
+    schema: str | None = None,
     url: str = "",
 ) -> pd.DataFrame:
     """Turn bhavcopy CSV text into an OHLCV frame. Pure — no network, no clock.
@@ -887,7 +888,7 @@ def parse_bhavcopy(
 
     # Bind each logical field to the column name actually present, once. Every read below goes
     # through this map, so a column can never be fetched by offset.
-    bound: Dict[str, str] = {}
+    bound: dict[str, str] = {}
     for field, candidates in names.items():
         bound[field] = next(c for c in candidates if c in frame.columns)
 
@@ -976,7 +977,7 @@ def parse_bhavcopy(
     return out
 
 
-def empty_bhavcopy_frame(attrs: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
+def empty_bhavcopy_frame(attrs: dict[str, Any] | None = None) -> pd.DataFrame:
     """An empty OHLCV frame with the right columns and index — the honest shape of 'no data'.
 
     This is what a 404, a weekend or an exchange holiday yields. It is *never* a synthesised row,
@@ -1042,7 +1043,7 @@ class BhavcopyClient:
         self,
         timeout: float = 30.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         # 350 ms is about 2.86 requests per second, deliberately under the 3 req/s that
         # NSE is documented to throttle at (1000/3 = 333.3 ms). The previous 250 ms
         # allowed 4 req/s, so a caller walking a range sat above the documented limit.
@@ -1109,7 +1110,7 @@ class BhavcopyClient:
     async def _release_client(self, client: httpx.AsyncClient) -> None:
         """Drop one user of ``client``; close it once the last user on this loop is done."""
         loop = asyncio.get_running_loop()
-        stale: Optional[httpx.AsyncClient] = None
+        stale: httpx.AsyncClient | None = None
         with self._sessions_lock:
             session = self._sessions.get(loop)
             if session is not None and session.client is client:
@@ -1147,7 +1148,7 @@ class BhavcopyClient:
 
     # ------------------------------------------------------------ internals
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         """Browser headers only. No cookie priming, no landing-page fetch — not required here."""
         return {
             "User-Agent": random.choice(USER_AGENTS),
@@ -1182,7 +1183,7 @@ class BhavcopyClient:
         with _GLOBAL_PACING_LOCK:
             _GLOBAL_LAST_REQUEST_TIME = max(_GLOBAL_LAST_REQUEST_TIME, self._last_request_time)
 
-    async def _get_archive(self, url: str) -> Optional[bytes]:
+    async def _get_archive(self, url: str) -> bytes | None:
         """Fetch one archive.
 
         Returns:
@@ -1198,9 +1199,9 @@ class BhavcopyClient:
         async with self._keepalive() as client:
             return await self._fetch_archive(client, url)
 
-    async def _fetch_archive(self, client: httpx.AsyncClient, url: str) -> Optional[bytes]:
+    async def _fetch_archive(self, client: httpx.AsyncClient, url: str) -> bytes | None:
         """The retry/pacing body of :meth:`_get_archive`, on a caller-supplied client."""
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
         for attempt in range(self.max_retries):
             await self._throttle_pacing()
             try:
@@ -1305,7 +1306,7 @@ class BhavcopyClient:
         # Request-level provenance only. Anything the parser discovers (the resolved schema, the
         # missing-field counts, the series actually present) is left alone — a blind update() here
         # would overwrite the parser's real schema with a placeholder and hide which branch ran.
-        base_attrs: Dict[str, Any] = {
+        base_attrs: dict[str, Any] = {
             "bfinance_provenance": PROVENANCE,
             "bfinance_series": clean_series,
             "bfinance_exchange": clean_exchange,
@@ -1410,13 +1411,13 @@ class BhavcopyClient:
         clean_series = series_request_attr(effective_series)
         candidates = iter_trading_days(start, end)
 
-        frames: List[pd.DataFrame] = []
-        missing: List[str] = []
+        frames: list[pd.DataFrame] = []
+        missing: list[str] = []
         observed_series: set = set()
         # Days whose archive existed but held no row for the requested series. Recorded rather than
         # skipped silently: over a long span this is how a caller discovers that, say, an InvIT
         # listed mid-window, and without it a "complete" history silently starts later than asked.
-        empty_for_series: List[str] = []
+        empty_for_series: list[str] = []
         available_across_days: set = set()
         # One keep-alive client for the whole walk, closed on this loop before it dies. Without
         # this scope each _get_archive would open and close its own, which is one TCP+TLS
@@ -1470,7 +1471,7 @@ class BhavcopyClient:
                 day_frame.attrs.clear()
                 frames.append(day_frame)
 
-        merged_attrs: Dict[str, Any] = {
+        merged_attrs: dict[str, Any] = {
             "bfinance_provenance": PROVENANCE,
             "bfinance_series": clean_series,
             SERIES_INCLUDED_ATTR: tuple(sorted(observed_series)),
@@ -1536,7 +1537,7 @@ class BhavcopyClient:
         )
 
 
-_DEFAULT_CLIENT: Optional[BhavcopyClient] = None
+_DEFAULT_CLIENT: BhavcopyClient | None = None
 
 
 def _default_client() -> BhavcopyClient:

@@ -4,7 +4,8 @@ High-precision DOM and HTML table parser for Screener.in financial statements, r
 
 import logging
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
+
 import pandas as pd
 from bs4 import BeautifulSoup
 
@@ -23,7 +24,7 @@ logger = logging.getLogger("bfinance")
 #: The eight per-industry aggregate columns ``/market/`` prints, in document order. A leaf-industry
 #: row is ``S.No. | Industry | <these eight>``, so the industry name is the only text column and
 #: everything after it is a number.
-MARKET_AGGREGATE_COLUMNS: Tuple[str, ...] = (
+MARKET_AGGREGATE_COLUMNS: tuple[str, ...] = (
     "no_of_companies",
     "total_market_cap",
     "median_market_cap",
@@ -54,14 +55,14 @@ _PAGE_INFO_RE = re.compile(
 #: ``div.documents:not(.annual-reports):not(.credit-ratings):not(.concalls)`` and are spelled out
 #: here because ``:not()`` with a class predicate has no ``find_all`` equivalent — see
 #: :meth:`ScreenerHTMLParser._parse_documents`.
-_DOCUMENTS_MARKER_CLASSES: Tuple[str, ...] = (
+_DOCUMENTS_MARKER_CLASSES: tuple[str, ...] = (
     "annual-reports",
     "credit-ratings",
     "concalls",
 )
 
 
-def _iter_descendants_of_any(scope: Any, tag: str, containers: List[Any]):
+def _iter_descendants_of_any(scope: Any, tag: str, containers: list[Any]):
     """Yield every ``tag`` element that is a **strict descendant** of one of ``containers``.
 
     The exact stand-in for a soupsieve comma-union such as
@@ -96,12 +97,12 @@ def _iter_descendants_of_any(scope: Any, tag: str, containers: List[Any]):
             ancestor = ancestor.parent
 
 
-def _descendants_of_any(scope: Any, tag: str, containers: List[Any]) -> List[Any]:
+def _descendants_of_any(scope: Any, tag: str, containers: list[Any]) -> list[Any]:
     """The whole :func:`_iter_descendants_of_any` result, in document order."""
     return list(_iter_descendants_of_any(scope, tag, containers))
 
 
-def _first_descendant_of_any(scope: Any, tag: str, containers: List[Any]) -> Optional[Any]:
+def _first_descendant_of_any(scope: Any, tag: str, containers: list[Any]) -> Any | None:
     """The first match only — the stand-in for ``select_one``, which returns the same node.
 
     Returns ``None`` when nothing matches, exactly as ``select_one`` does, so the ``or`` fallback
@@ -110,7 +111,7 @@ def _first_descendant_of_any(scope: Any, tag: str, containers: List[Any]) -> Opt
     return next(_iter_descendants_of_any(scope, tag, containers), None)
 
 
-def _structural_inverse(doc_sec: Any) -> Optional[Any]:
+def _structural_inverse(doc_sec: Any) -> Any | None:
     """The container ``div.documents:not(.annual-reports):not(.credit-ratings):not(.concalls)``
     elects — the **first** ``div.documents`` carrying none of :data:`_DOCUMENTS_MARKER_CLASSES`, or
     ``None``.
@@ -129,7 +130,7 @@ def _structural_inverse(doc_sec: Any) -> Optional[Any]:
     )
 
 
-def _first_present(raw: Dict[str, Optional[float]], *keys: str) -> Optional[float]:
+def _first_present(raw: dict[str, float | None], *keys: str) -> float | None:
     """First of ``keys`` whose parsed value is not ``None``, in the order given.
 
     screener.in spells some ratios two ways on the same page family -- "Stock P/E" /
@@ -171,7 +172,7 @@ class ScreenerHTMLParser:
         symbol: str,
         company_id: int,
         main_html: str,
-        peers_html: Optional[str] = None,
+        peers_html: str | None = None,
         is_consolidated: bool = True,
         page_url: str = "",
     ) -> CompanyProfile:
@@ -249,7 +250,7 @@ class ScreenerHTMLParser:
 
     def _parse_header_meta(
         self, soup: BeautifulSoup, fallback_symbol: str
-    ) -> Tuple[str, str, Optional[str], Optional[str], Optional[str]]:
+    ) -> tuple[str, str, str | None, str | None, str | None]:
         # Name
         h1 = soup.find("h1")
         company_name = h1.get_text(strip=True) if h1 else fallback_symbol
@@ -320,12 +321,12 @@ class ScreenerHTMLParser:
 
     def _parse_sector_hierarchy(
         self, soup: BeautifulSoup
-    ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str], List[str]]:
+    ) -> tuple[str | None, str | None, str | None, str | None, list[str]]:
         sector = None
         ind_grp = None
         industry = None
         sub_ind = None
-        indices: List[str] = []
+        indices: list[str] = []
 
         peers_sec = soup.find("section", id="peers")
         if peers_sec:
@@ -350,7 +351,7 @@ class ScreenerHTMLParser:
         return sector, ind_grp, industry, sub_ind, indices
 
     def _parse_top_ratios(self, soup: BeautifulSoup) -> TopRatios:
-        raw_ratios: Dict[str, Optional[float]] = {}
+        raw_ratios: dict[str, float | None] = {}
 
         for li in _descendants_of_any(soup, "li", soup.find_all(id="top-ratios")):
             # Scoped to the `li`, and it has to stay scoped: `#top-ratios` holds nine `.name` and
@@ -421,8 +422,8 @@ class ScreenerHTMLParser:
         ]
         return AnalysisInsights(pros=pros, cons=cons)
 
-    def _parse_cagrs(self, soup: BeautifulSoup) -> Dict[str, Dict[str, str]]:
-        cagrs: Dict[str, Dict[str, str]] = {}
+    def _parse_cagrs(self, soup: BeautifulSoup) -> dict[str, dict[str, str]]:
+        cagrs: dict[str, dict[str, str]] = {}
         for table in soup.find_all(class_="ranges-table"):
             th = table.find("th")
             if not th:
@@ -450,7 +451,7 @@ class ScreenerHTMLParser:
             if first_tr:
                 headers = [th.get_text(strip=True) for th in first_tr.find_all("th") if th.get_text(strip=True)]
 
-        rows: Dict[str, List[Optional[float]]] = {}
+        rows: dict[str, list[float | None]] = {}
         tbody = table.find("tbody") or table
         for tr in tbody.find_all("tr"):
             cells = tr.find_all("td")
@@ -474,7 +475,7 @@ class ScreenerHTMLParser:
 
     def _parse_shareholding_sections(
         self, soup: BeautifulSoup
-    ) -> Tuple[FinancialStatement, FinancialStatement]:
+    ) -> tuple[FinancialStatement, FinancialStatement]:
         sh_sec = soup.find("section", id="shareholding")
         if not sh_sec:
             return FinancialStatement(), FinancialStatement()
@@ -486,11 +487,11 @@ class ScreenerHTMLParser:
 
     def _parse_documents(
         self, soup: BeautifulSoup
-    ) -> Tuple[List[Concall], List[Dict[str, str]], List[Dict[str, str]], List[Dict[str, str]]]:
-        concalls: List[Concall] = []
-        annual_reports: List[Dict[str, str]] = []
-        credit_ratings: List[Dict[str, str]] = []
-        announcements: List[Dict[str, str]] = []
+    ) -> tuple[list[Concall], list[dict[str, str]], list[dict[str, str]], list[dict[str, str]]]:
+        concalls: list[Concall] = []
+        annual_reports: list[dict[str, str]] = []
+        credit_ratings: list[dict[str, str]] = []
+        announcements: list[dict[str, str]] = []
 
         doc_sec = soup.find("section", id="documents")
         if not doc_sec:
@@ -609,7 +610,7 @@ class ScreenerHTMLParser:
 
         return concalls, annual_reports, credit_ratings, announcements
 
-    def _parse_peers(self, peers_html: str) -> List[PeerStock]:
+    def _parse_peers(self, peers_html: str) -> list[PeerStock]:
         """Parse the 11-column screener.in company table.
 
         ⚠ **The input must be a table of *constituents of a known industry*, not a trustable peer
@@ -646,9 +647,10 @@ class ScreenerHTMLParser:
         screener.in's robots.txt disallows the ``?page=``/``?limit=`` that a full list would need.
         """
         from urllib.parse import unquote
+
         from bs4 import NavigableString, Tag
 
-        peers: List[PeerStock] = []
+        peers: list[PeerStock] = []
         if not peers_html:
             return peers
 
@@ -672,7 +674,7 @@ class ScreenerHTMLParser:
         company_href_re = re.compile(r"/company/([A-Z0-9\-&.]+)/", re.IGNORECASE)
 
         def _header_label(th: Tag) -> str:
-            parts: List[str] = []
+            parts: list[str] = []
             for child in th.descendants:
                 if not isinstance(child, NavigableString):
                     continue
@@ -690,7 +692,7 @@ class ScreenerHTMLParser:
                         parts.append(txt)
             return " ".join(parts).lower()
 
-        col_map: Dict[str, int] = {}
+        col_map: dict[str, int] = {}
         header_ths = rows[0].find_all("th")
         for idx, th in enumerate(header_ths):
             if th.get("data-column-group") == "key-insights":
@@ -718,17 +720,17 @@ class ScreenerHTMLParser:
                 col_map.setdefault("roce", idx)
 
         if any(k in col_map for k in ("cmp", "pe", "mcap")):
-            sno_idx: Optional[int] = col_map.get("sno")
+            sno_idx: int | None = col_map.get("sno")
             name_idx = 1 if sno_idx == 0 else 0
-            cmp_idx: Optional[int] = col_map.get("cmp")
-            pe_idx: Optional[int] = col_map.get("pe")
-            mcap_idx: Optional[int] = col_map.get("mcap")
-            div_yld_idx: Optional[int] = col_map.get("div_yld")
-            np_qtr_idx: Optional[int] = col_map.get("np_qtr")
-            qtr_profit_var_idx: Optional[int] = col_map.get("qtr_profit_var")
-            sales_qtr_idx: Optional[int] = col_map.get("sales_qtr")
-            qtr_sales_var_idx: Optional[int] = col_map.get("qtr_sales_var")
-            roce_idx: Optional[int] = col_map.get("roce")
+            cmp_idx: int | None = col_map.get("cmp")
+            pe_idx: int | None = col_map.get("pe")
+            mcap_idx: int | None = col_map.get("mcap")
+            div_yld_idx: int | None = col_map.get("div_yld")
+            np_qtr_idx: int | None = col_map.get("np_qtr")
+            qtr_profit_var_idx: int | None = col_map.get("qtr_profit_var")
+            sales_qtr_idx: int | None = col_map.get("sales_qtr")
+            qtr_sales_var_idx: int | None = col_map.get("qtr_sales_var")
+            roce_idx: int | None = col_map.get("roce")
         else:
             # Fallback to legacy positional 11-column layout when headers are absent/synthetic.
             sno_idx = 0
@@ -743,10 +745,10 @@ class ScreenerHTMLParser:
             qtr_sales_var_idx = 9
             roce_idx = 10
 
-        def _extract_peer_name(cell_tag: Tag, company_link: Optional[Tag]) -> str:
+        def _extract_peer_name(cell_tag: Tag, company_link: Tag | None) -> str:
             if company_link is not None:
                 return company_link.get_text(" ", strip=True)
-            parts: List[str] = []
+            parts: list[str] = []
             for child in cell_tag.descendants:
                 if not isinstance(child, NavigableString):
                     continue
@@ -768,7 +770,7 @@ class ScreenerHTMLParser:
                         parts.append(txt)
             return " ".join(parts).strip()
 
-        def _cell_num(cells_list: List[str], idx: Optional[int]) -> Optional[float]:
+        def _cell_num(cells_list: list[str], idx: int | None) -> float | None:
             if idx is None or idx >= len(cells_list):
                 return None
             return parse_indian_number(cells_list[idx])
@@ -899,7 +901,7 @@ class ScreenerHTMLParser:
 
         soup = BeautifulSoup(market_html, "lxml")
         table = soup.find("table", class_="data-table")
-        records: List[Dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
         skipped = 0
 
         if table is None:
@@ -919,7 +921,7 @@ class ScreenerHTMLParser:
                     skipped += 1
                     continue
                 code_path = _MARKET_LEAF_HREF_RE.match(link["href"]).group(1)
-                record: Dict[str, Any] = {
+                record: dict[str, Any] = {
                     "industry": link.get_text(strip=True),
                     "code_path": code_path,
                 }
@@ -946,7 +948,7 @@ class ScreenerHTMLParser:
         )
         return frame
 
-    def parse_industry_constituents(self, html: str) -> Tuple[List[PeerStock], Dict[str, Any]]:
+    def parse_industry_constituents(self, html: str) -> tuple[list[PeerStock], dict[str, Any]]:
         """Parse one leaf industry's constituent page.
 
         Measured response shape (2026-09-27): ``table.data-table`` with **no** ``<thead>`` — a header
@@ -978,7 +980,7 @@ class ScreenerHTMLParser:
             statement, which is not the same claim as "this page is the whole list", and the client
             resolves it to "unknown" rather than to "complete".
         """
-        page_info: Dict[str, Any] = {"results_found": None, "page": None, "pages": None}
+        page_info: dict[str, Any] = {"results_found": None, "page": None, "pages": None}
         if not html:
             return [], page_info
 

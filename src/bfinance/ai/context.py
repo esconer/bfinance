@@ -7,10 +7,11 @@ token-optimized, highly structured Markdown, JSON, and text representations for 
 # nor ``build_json_context`` (which returns a dict; the serialisation lives in
 # ``bfinance.ai.tools``). Dropped as dead imports -- they were already failing
 # ``ruff check --select E9,F`` before this change.
-from typing import Any, Dict, List, Optional, Set
 import datetime
 import math
 import numbers
+from typing import Any
+
 import numpy as np
 import pandas as pd
 
@@ -39,7 +40,7 @@ _MAX_SHARED_DECIMALS = 2
 # paragraph of literal pipe characters. So the blank line is a *precondition* of the
 # table being a table, not decoration, and it is the one part of this that can be
 # guaranteed and tested offline (no Markdown parser needed to assert a blank line).
-def _add_table(lines: List[str], table: str) -> None:
+def _add_table(lines: list[str], table: str) -> None:
     """Append one rendered table as its own block, preceded by a blank line.
 
     Every table in the dossier must go through here. Appending a table directly to
@@ -142,7 +143,7 @@ class AIContextBuilder:
     def build_markdown_context(
         cls,
         profile: CompanyProfile,
-        include_sections: Optional[Set[str]] = None,
+        include_sections: set[str] | None = None,
         max_quarters: int = 8,
         max_years: int = 7,
         max_concalls: int = 5,
@@ -161,7 +162,7 @@ class AIContextBuilder:
                 raise ValueError(f"Unknown sections {sorted(unknown)}; valid: {sorted(all_sections)}")
         active = include_sections or all_sections
 
-        lines: List[str] = []
+        lines: list[str] = []
         r = profile.ratios
 
         # 1. Metadata
@@ -339,12 +340,12 @@ class AIContextBuilder:
         return "\n".join(lines)
 
     @classmethod
-    def build_json_context(cls, profile: CompanyProfile) -> Dict[str, Any]:
+    def build_json_context(cls, profile: CompanyProfile) -> dict[str, Any]:
         """
         Generate structured nested JSON dictionary format for tool outputs and function calls.
         """
         r = profile.ratios
-        data: Dict[str, Any] = {
+        data: dict[str, Any] = {
             "symbol": profile.symbol,
             "company_name": profile.name,
             "bse_code": profile.bse_code,

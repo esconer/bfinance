@@ -48,7 +48,7 @@ this measured description, and it says that the ``%`` rows are not Rs Cr.
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Sequence
 
 from bs4 import BeautifulSoup
 
@@ -75,7 +75,7 @@ UNITS_NOTE = (
 )
 
 #: section id -> spec name, for the error message a caller gets when a section is missing.
-SCREENER_SECTIONS: Tuple[str, ...] = (
+SCREENER_SECTIONS: tuple[str, ...] = (
     "quarters", "profit-loss", "balance-sheet", "cash-flow", "ratios",
 )
 
@@ -96,7 +96,7 @@ def _section_table(soup: BeautifulSoup, section_id: str):
     return None if section is None else section.find("table", class_="data-table")
 
 
-def _header_cells(table) -> List[str]:
+def _header_cells(table) -> list[str]:
     """Period labels from ``<thead>``, empty cells dropped.
 
     The first ``<th>`` is empty on every screener.in statement table — it is the row-label
@@ -113,7 +113,7 @@ def _header_cells(table) -> List[str]:
     return [cell.get_text(" ", strip=True) for cell in cells if cell.get_text(" ", strip=True)]
 
 
-def _row_label_signature_ok(labels: Sequence[str], spec) -> Optional[str]:
+def _row_label_signature_ok(labels: Sequence[str], spec) -> str | None:
     """Check every row-label group, returning the first unsatisfied one or ``None``.
 
     The label comparison is case-insensitive and ``+``-insensitive because both are rendering
@@ -130,7 +130,7 @@ def parse_company_page(
     html: str,
     request: StatementRequest,
     *,
-    spec_name: Optional[str] = None,
+    spec_name: str | None = None,
 ) -> StatementResult:
     """Read one statement out of a screener.in company page.
 
@@ -199,8 +199,8 @@ def parse_company_page(
         )
 
     body = table.find("tbody") or table
-    raw_labels: List[str] = []
-    raw_values: List[List[Optional[float]]] = []
+    raw_labels: list[str] = []
+    raw_values: list[list[float | None]] = []
     for tr in body.find_all("tr"):
         cells = tr.find_all("td")
         if not cells:
@@ -260,9 +260,9 @@ def parse_company_page(
     index_by_period = {canonical_period(headers[index]): index for index in keep}
     periods = order_periods(index_by_period)
 
-    rows: Dict[str, Tuple[Optional[float], ...]] = {}
-    row_labels: Dict[str, str] = {}
-    dropped: List[str] = []
+    rows: dict[str, tuple[float | None, ...]] = {}
+    row_labels: dict[str, str] = {}
+    dropped: list[str] = []
     duplicate_labels = 0
     for label, values in zip(raw_labels, raw_values, strict=True):
         selected = tuple(values[index_by_period[period]] for period in periods)

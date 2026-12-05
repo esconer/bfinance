@@ -2,8 +2,9 @@
 Tickers container for managing groups of tickers matching yfinance.Tickers.
 """
 
-from typing import Dict, List, Optional, Sequence, Union
 from datetime import datetime
+from typing import Sequence, Union
+
 import pandas as pd
 
 from bfinance.download import download
@@ -18,11 +19,11 @@ class Tickers:
 
     def __init__(
         self,
-        tickers: Union[str, List[str]],
+        tickers: Union[str, list[str]],
         cache_ttl_hours: float = 24.0,
         timeout: float = 15.0,
-        proxy: Optional[str] = None,
-        session: Optional[object] = None,
+        proxy: str | None = None,
+        session: object | None = None,
         multi_level_index: bool = True,
         statement_fallback: bool = False,
         trendlyne_sections: bool = False,
@@ -58,6 +59,7 @@ class Tickers:
             self.symbols = [str(t).strip() for t in tickers if t is not None and str(t).strip()]
 
         import inspect
+
         from bfinance.cache.sqlite_cache import SQLiteCache
         from bfinance.screener.client import ScreenerClient
 
@@ -88,7 +90,7 @@ class Tickers:
         # When multiple distinct symbols share a normalized base symbol, preserve their
         # exchange-qualified upper-case keys; single-exchange symbols keep backward-compatible
         # normalized keys.
-        norm_to_raws: Dict[str, set[str]] = {}
+        norm_to_raws: dict[str, set[str]] = {}
         for sym in self.symbols:
             norm = normalize_symbol(sym)
             norm_to_raws.setdefault(norm.upper(), set()).add(sym.upper())
@@ -97,7 +99,7 @@ class Tickers:
         # Keyword-passed because only ``ticker`` is positional on
         # :class:`~bfinance.ticker.Ticker`: ``session`` is the second positional and every
         # parameter after it is keyword-only.
-        self.tickers: Dict[str, Ticker] = {}
+        self.tickers: dict[str, Ticker] = {}
         for sym in self.symbols:
             norm = normalize_symbol(sym)
             key = sym.upper() if norm.upper() in colliding_norms else norm
@@ -120,14 +122,14 @@ class Tickers:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Optional[Union[str, datetime]] = None,
-        end: Optional[Union[str, datetime]] = None,
+        start: Union[str, datetime] | None = None,
+        end: Union[str, datetime] | None = None,
         actions: bool = True,
         auto_adjust: bool = True,
         group_by: str = "column",
         threads: bool = True,
-        source: Optional[str] = None,
-        sources: Optional[Sequence[str]] = None,
+        source: str | None = None,
+        sources: Sequence[str] | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         """
@@ -160,14 +162,14 @@ class Tickers:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Optional[Union[str, datetime]] = None,
-        end: Optional[Union[str, datetime]] = None,
+        start: Union[str, datetime] | None = None,
+        end: Union[str, datetime] | None = None,
         actions: bool = True,
         auto_adjust: bool = True,
         group_by: str = "column",
         threads: bool = True,
-        source: Optional[str] = None,
-        sources: Optional[Sequence[str]] = None,
+        source: str | None = None,
+        sources: Sequence[str] | None = None,
         **kwargs,
     ) -> pd.DataFrame:
         """
@@ -196,7 +198,7 @@ class Tickers:
             **kwargs,
         )
 
-    def news(self) -> Dict[str, List[Dict[str, str]]]:
+    def news(self) -> dict[str, list[dict[str, str]]]:
         """
         Get latest corporate announcements for all tickers in group.
         """

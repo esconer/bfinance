@@ -186,14 +186,20 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date as _date, datetime
+from datetime import date as _date
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Sequence, Union
 
 import httpx
 import pandas as pd
 
-from bfinance.utils.exceptions import BFinanceError, ParsingError, RateLimitExceededError, UpstreamServiceError
+from bfinance.utils.exceptions import (
+    BFinanceError,
+    ParsingError,
+    RateLimitExceededError,
+    UpstreamServiceError,
+)
 
 logger = logging.getLogger("bfinance")
 
@@ -297,7 +303,7 @@ _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
 
 #: Lower-cased for matching, because upstream's month spelling is not casing-stable: the title row
 #: says "Sep 25, 2026" while the snapshot route's ``date`` field says "25-Sep-2026".
-_MONTH_LOOKUP: Dict[str, int] = {m.lower(): i + 1 for i, m in enumerate(_MONTHS)}
+_MONTH_LOOKUP: dict[str, int] = {m.lower(): i + 1 for i, m in enumerate(_MONTHS)}
 
 #: ``as on Sep 25, 2026`` **and** ``as on Jun 15,2020`` — the space after the comma is not
 #: reliable across vintages (trap 2), so it is optional in the pattern.
@@ -337,14 +343,14 @@ SOURCE_DATE_FIELDS = SNAPSHOT_FIELDS
 #: reason to use it. A frame also carries ``attrs["bfinance_participants_present"]`` measured
 #: from the rows, so a future category appears in the data rather than being dropped by a
 #: hard-coded allow-list.
-PARTICIPANT_CATEGORIES: Tuple[str, ...] = ("Client", "DII", "FII", "Pro")
+PARTICIPANT_CATEGORIES: tuple[str, ...] = ("Client", "DII", "FII", "Pro")
 
 #: The market-wide row NSE adds to the file. Excluded from the tidy rows (it is an aggregate,
 #: not a participant) and published in ``attrs`` instead.
 PARTICIPANT_TOTAL_ROW = "TOTAL"
 
 #: Which file to read. ``oi`` is open interest (a position), ``vol`` is traded volume.
-PARTICIPANT_MEASURES: Tuple[str, ...] = ("oi", "vol")
+PARTICIPANT_MEASURES: tuple[str, ...] = ("oi", "vol")
 
 #: The unit of every numeric column in every participant file, per measure.
 #:
@@ -352,10 +358,10 @@ PARTICIPANT_MEASURES: Tuple[str, ...] = ("oi", "vol")
 #: decision this guards against is a future reader inferring rupees from the word "Total" in a
 #: column header; the honest answer is that this file counts contracts, and
 #: ``attrs["bfinance_units"]`` says so on every frame.
-MEASURE_UNITS: Dict[str, str] = {"oi": UNITS_CONTRACTS, "vol": UNITS_CONTRACTS}
+MEASURE_UNITS: dict[str, str] = {"oi": UNITS_CONTRACTS, "vol": UNITS_CONTRACTS}
 
 #: Tidy output contract. One row per (date, participant, measure, asset class, option type, side).
-PARTICIPANT_TIDY_COLUMNS: Tuple[str, ...] = (
+PARTICIPANT_TIDY_COLUMNS: tuple[str, ...] = (
     "Date",
     "Participant",
     "Measure",
@@ -435,7 +441,7 @@ class ParticipantAsOfMismatch(ParticipantFlowsError, UpstreamServiceError):
     an HTTP 200, so "the URL said so" is not evidence that the numbers are for the day requested.
     """
 
-    def __init__(self, expected: _date, found: Optional[_date], url: str) -> None:
+    def __init__(self, expected: _date, found: _date | None, url: str) -> None:
         self.expected = expected
         self.found = found
         self.url = url
@@ -493,7 +499,7 @@ class HttpResult:
 Transport = Callable[[str], HttpResult]
 
 #: One tidy participant observation, as produced by :func:`_tidy_from_frame`.
-TidyRow = Dict[str, Any]
+TidyRow = dict[str, Any]
 
 
 def _default_transport(timeout: float = 30.0) -> Transport:
@@ -577,7 +583,7 @@ def is_weekend(day: Union[str, _date, datetime, pd.Timestamp]) -> bool:
     return to_date(day).weekday() >= 5
 
 
-def missing_day_reason(day: Union[str, _date, datetime, pd.Timestamp]) -> Optional[str]:
+def missing_day_reason(day: Union[str, _date, datetime, pd.Timestamp]) -> str | None:
     """Why a date is known a priori to have no file, or ``None`` if it might.
 
     ``"weekend"`` is decided locally. ``None`` means *unknown* — the date may well be an exchange
@@ -623,7 +629,7 @@ def _parse_title_date(title: str, url: str) -> _date:
         ) from exc
 
 
-def _classify_leg(column: str, url: str) -> Optional[Tuple[str, str, str, str]]:
+def _classify_leg(column: str, url: str) -> tuple[str, str, str, str] | None:
     """Map one header name to ``(kind, asset_class, option_type, side)``, or ``None`` for totals.
 
     Returns ``None`` for a ``Total ...`` column, which is an aggregate rather than a leg.
@@ -668,7 +674,7 @@ def _tidy_from_frame(
     as_of: _date,
     url: str,
     include_total: bool = False,
-) -> Tuple[pd.DataFrame, Dict[str, Any]]:
+) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Melt a participant CSV into :data:`PARTICIPANT_TIDY_COLUMNS` and report what it found.
 
     ``include_total=False`` (the default) keeps the publisher's market-wide ``TOTAL`` row **out**
@@ -682,12 +688,12 @@ def _tidy_from_frame(
     present, which columns were unclassified, how the publisher's own ``TOTAL`` row reconciles
     against its detail rows, and the market totals themselves.
     """
-    rows: List[TidyRow] = []
-    leg_columns: List[str] = []
+    rows: list[TidyRow] = []
+    leg_columns: list[str] = []
     # The published "Total Long Contracts" / "Total Short Contracts" columns. These are the
     # only totals worth reporting: summing a leg would answer a different question, and picking
     # the first long leg is how a market total silently becomes one product's total.
-    total_columns: Dict[str, Tuple[str, str]] = {}
+    total_columns: dict[str, tuple[str, str]] = {}
 
     for raw_column in frame.columns:
         # The category column is the frame's index source, not a leg. Handing it to the leg
@@ -737,7 +743,7 @@ def _tidy_from_frame(
     participants_present = tuple(sorted(detail_tidy["Participant"].unique()))
 
     # The publisher's TOTAL row is an aggregate, not a participant.
-    measured: Dict[str, Any] = {
+    measured: dict[str, Any] = {
         "bfinance_participants_present": participants_present,
         "bfinance_participant_categories_documented": PARTICIPANT_CATEGORIES,
         "bfinance_leg_columns": len(leg_columns),
@@ -746,7 +752,7 @@ def _tidy_from_frame(
     }
 
     if not total_tidy.empty:
-        totals: Dict[str, int] = {}
+        totals: dict[str, int] = {}
         published_row = frame[
             frame[category_column].astype(str).str.strip() == PARTICIPANT_TOTAL_ROW
         ]
@@ -774,7 +780,7 @@ def _tidy_from_frame(
 
 
 def _verify_as_of(
-    found: Optional[_date], expected: Optional[_date], url: str
+    found: _date | None, expected: _date | None, url: str
 ) -> None:
     """Compare the payload's own date against the request, and raise on disagreement.
 
@@ -794,7 +800,7 @@ def parse_participant_oi(
     csv_text: str,
     *,
     measure: str = "oi",
-    expected_date: Optional[Union[str, _date, datetime, pd.Timestamp]] = None,
+    expected_date: Union[str, _date, datetime, pd.Timestamp] | None = None,
     url: str = "",
     include_total: bool = False,
 ) -> pd.DataFrame:
@@ -902,9 +908,9 @@ def parse_participant_oi(
 
 
 def parse_participant_snapshot(
-    payload: Union[str, bytes, Sequence[Dict[str, Any]]],
+    payload: Union[str, bytes, Sequence[dict[str, Any]]],
     *,
-    expected_date: Optional[Union[str, _date, datetime, pd.Timestamp]] = None,
+    expected_date: Union[str, _date, datetime, pd.Timestamp] | None = None,
     url: str = PARTICIPANT_SNAPSHOT_URL,
 ) -> pd.DataFrame:
     """Parse the single-day FII/DII cash-flow snapshot. Pure — no network, no clock.
@@ -956,7 +962,7 @@ def parse_participant_snapshot(
             f"schema or outage signal."
         )
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     observed_dates: set = set()
     for index, record in enumerate(records):
         if not isinstance(record, dict):
@@ -1032,7 +1038,7 @@ def parse_participant_snapshot(
 
 
 def empty_participant_frame(
-    attrs: Optional[Dict[str, Any]] = None,
+    attrs: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
     """An empty frame with the tidy columns and an **explicit** unavailable status.
 
@@ -1089,7 +1095,7 @@ class FlowArchive:
             cache's home-directory convention.
     """
 
-    def __init__(self, db_path: Optional[Union[str, Path]] = None) -> None:
+    def __init__(self, db_path: Union[str, Path] | None = None) -> None:
         if db_path is None:
             home = Path.home() / ".bfinance"
             home.mkdir(parents=True, exist_ok=True)
@@ -1158,8 +1164,8 @@ class FlowArchive:
         return len(rows)
 
     def read(
-        self, start: Optional[Union[str, _date, datetime]] = None,
-        end: Optional[Union[str, _date, datetime]] = None,
+        self, start: Union[str, _date, datetime] | None = None,
+        end: Union[str, _date, datetime] | None = None,
     ) -> pd.DataFrame:
         """Read accumulated rows in ``[start, end]``, ascending by day.
 
@@ -1218,7 +1224,7 @@ class FlowArchive:
             frame.attrs[SOURCE_URL_ATTR] = "sqlite:" + self.db_path
         return frame
 
-    def coverage(self) -> Dict[str, Any]:
+    def coverage(self) -> dict[str, Any]:
         """What this archive actually holds, as a dict for ``attrs``.
 
         The point of this method is the ``"never_backfillable"`` key. The snapshot route
@@ -1268,9 +1274,9 @@ class ParticipantFlowsClient:
 
     def __init__(
         self,
-        transport: Optional[Transport] = None,
+        transport: Transport | None = None,
         *,
-        archive: Optional[FlowArchive] = None,
+        archive: FlowArchive | None = None,
         raise_errors: bool = True,
         timeout: float = 30.0,
     ) -> None:
@@ -1299,7 +1305,7 @@ class ParticipantFlowsClient:
         day: Union[str, _date, datetime, pd.Timestamp],
         *,
         measure: str = "oi",
-        on_missing: Optional[str] = None,
+        on_missing: str | None = None,
     ) -> pd.DataFrame:
         """Positions for one trading day, for every participant category.
 
@@ -1390,8 +1396,8 @@ class ParticipantFlowsClient:
         if last < first:
             raise ValueError(f"end={last} is before start={first}")
 
-        frames: List[pd.DataFrame] = []
-        missing: List[Dict[str, str]] = []
+        frames: list[pd.DataFrame] = []
+        missing: list[dict[str, str]] = []
         cursor = first
         while cursor <= last:
             try:
@@ -1416,7 +1422,7 @@ class ParticipantFlowsClient:
                 frames.append(day_frame)
             cursor = _date.fromordinal(cursor.toordinal() + 1)
 
-        combined_attrs: Dict[str, Any] = {
+        combined_attrs: dict[str, Any] = {
             CAPABILITY_ATTR: CAPABILITY_PARTICIPANT,
             "bfinance_provenance": "nse_participant_oi",
             UNITS_ATTR: MEASURE_UNITS[measure],
@@ -1454,7 +1460,7 @@ class ParticipantFlowsClient:
     def snapshot(
         self,
         *,
-        expected_date: Optional[Union[str, _date, datetime, pd.Timestamp]] = None,
+        expected_date: Union[str, _date, datetime, pd.Timestamp] | None = None,
         record: bool = True,
     ) -> pd.DataFrame:
         """Read today's FII/DII cash-flow snapshot and, by default, file it in the archive.
@@ -1484,8 +1490,8 @@ class ParticipantFlowsClient:
 
     def accumulated_flows(
         self,
-        start: Optional[Union[str, _date, datetime]] = None,
-        end: Optional[Union[str, _date, datetime]] = None,
+        start: Union[str, _date, datetime] | None = None,
+        end: Union[str, _date, datetime] | None = None,
     ) -> pd.DataFrame:
         """Serve the accumulated local series, with its coverage stated on the frame.
 
@@ -1502,8 +1508,8 @@ class ParticipantFlowsClient:
         return frame
 
 
-_DEFAULT_PARTICIPANT_CLIENT: Optional[ParticipantFlowsClient] = None
-_DEFAULT_MUTUAL_FUND_CLIENT: Optional["MutualFundClient"] = None
+_DEFAULT_PARTICIPANT_CLIENT: ParticipantFlowsClient | None = None
+_DEFAULT_MUTUAL_FUND_CLIENT: "MutualFundClient" | None = None
 
 
 def _default_participant_client() -> ParticipantFlowsClient:
@@ -1519,7 +1525,7 @@ def participant_flows(
     day: Union[str, _date, datetime, pd.Timestamp],
     *,
     measure: str = "oi",
-    on_missing: Optional[str] = None,
+    on_missing: str | None = None,
 ) -> pd.DataFrame:
     """Module shortcut for :meth:`ParticipantFlowsClient.participant_flows`.
 
@@ -1552,7 +1558,7 @@ def participant_flows_range(
 #: ``"Ultra Short Term Fund"`` in August 2026 and ``"Ultra Short Duration Fund"`` in May 2020,
 #: and ``"Short Term Fund"`` versus ``"Short Duration Fund"`` — so a category-level series
 #: built by label-join would drop the debt buckets the moment a label was reworded.
-AMFI_STABLE_ANCHORS: Tuple[str, ...] = ("Grand Total", "Total A-Open ended Schemes")
+AMFI_STABLE_ANCHORS: tuple[str, ...] = ("Grand Total", "Total A-Open ended Schemes")
 
 AMFI_BASE_URL = "https://portal.amfiindia.com/spages"
 
@@ -1565,7 +1571,7 @@ _NEXT_F_PUSH_RE = re.compile(
 )
 
 
-def _extract_amfi_monthly_data_from_rsc(text: str) -> Optional[List[Any]]:
+def _extract_amfi_monthly_data_from_rsc(text: str) -> list[Any] | None:
     """Extract the ``monthlyData`` list from AMFI's Next.js HTML or raw RSC flight payload.
 
     Returns ``None`` when no valid ``monthlyData`` array is found.
@@ -1573,7 +1579,7 @@ def _extract_amfi_monthly_data_from_rsc(text: str) -> Optional[List[Any]]:
     if not text or "monthlyData" not in text:
         return None
 
-    candidates: List[str] = []
+    candidates: list[str] = []
     for raw_chunk in _NEXT_F_PUSH_RE.findall(text):
         if "monthlyData" in raw_chunk:
             try:
@@ -1600,7 +1606,7 @@ def _extract_amfi_monthly_data_from_rsc(text: str) -> Optional[List[Any]]:
 
 #: Canonical output of :func:`parse_amfi_monthly_report`. ``Net`` is the publisher's own
 #: ``Net Inflow (+ve)/Outflow (-ve)`` figure in INR crore.
-AMFI_REPORT_COLUMNS: Tuple[str, ...] = (
+AMFI_REPORT_COLUMNS: tuple[str, ...] = (
     "Schemes",
     "Folios",
     "FundsMobilised",
@@ -1665,7 +1671,7 @@ def parse_amfi_monthly_index(
             f"'financial year' buckets."
         )
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for bucket in parsed:
         if not isinstance(bucket, dict):
             continue
@@ -1736,10 +1742,10 @@ def parse_amfi_monthly_index(
 
 
 def parse_amfi_monthly_report(
-    payload: Union[Dict[str, Any], str, bytes],
+    payload: Union[dict[str, Any], str, bytes],
     *,
     source_url: str = "",
-    month: Optional[Union[str, _date, datetime]] = None,
+    month: Union[str, _date, datetime] | None = None,
 ) -> pd.DataFrame:
     """Parse one AMFI monthly report into a category-level frame. Pure — no network, no clock.
 
@@ -1795,7 +1801,7 @@ def parse_amfi_monthly_report(
         found = _date(found_pair[0], found_pair[1], 1) if found_pair else None
         _verify_as_of(found, _date(wanted.year, wanted.month, 1), source_url or "amfi monthly report")
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for record in records:
         label = str(record.get("_row_label", "")).strip()
         if not label:
@@ -1833,7 +1839,7 @@ def parse_amfi_monthly_report(
     for column in ("FundsMobilised", "RepurchaseRedemption", "NetFlow"):
         frame[column] = frame[column].astype("float64")
 
-    as_of: Optional[str] = None
+    as_of: str | None = None
     found_month = _amfi_month_from_title(title or months_covered)
     if found_month:
         as_of = _date(found_month[0], found_month[1], 1).isoformat()
@@ -1866,7 +1872,7 @@ def parse_amfi_monthly_report(
     return frame
 
 
-def _amfi_month_from_title(text: str) -> Optional[Tuple[int, int]]:
+def _amfi_month_from_title(text: str) -> tuple[int, int] | None:
     """Extract ``(year, month)`` from ``'Monthly Report for the month of August 2026'``.
 
     Returns ``None`` when no month is named, which is a legitimate state for a payload with no
@@ -1884,7 +1890,7 @@ def _amfi_month_from_title(text: str) -> Optional[Tuple[int, int]]:
     return int(year), _MONTH_LOOKUP[prefix]
 
 
-def amfi_workbook_coverage(index: pd.DataFrame) -> Dict[str, Any]:
+def amfi_workbook_coverage(index: pd.DataFrame) -> dict[str, Any]:
     """The numeric-coverage summary of a parsed monthly index.
 
     Exists so the 2018-onward boundary is a value a caller can print, rather than something they
@@ -1933,10 +1939,10 @@ class MutualFundClient:
 
     def __init__(
         self,
-        transport: Optional[Transport] = None,
+        transport: Transport | None = None,
         *,
-        cache: Optional[Any] = None,
-        ttl_hours: Optional[float] = None,
+        cache: Any | None = None,
+        ttl_hours: float | None = None,
         timeout: float = 60.0,
     ) -> None:
         self.transport = transport or _default_transport(timeout)
@@ -1955,7 +1961,7 @@ class MutualFundClient:
     def _cache_key(url: str, category: str) -> str:
         return f"bfinance.flows:{category}:{url}"
 
-    def _fetch_cached(self, url: str, category: str) -> Tuple[bytes, Dict[str, Any]]:
+    def _fetch_cached(self, url: str, category: str) -> tuple[bytes, dict[str, Any]]:
         """Return ``(content, freshness_attrs)``, fetching only when the cache cannot serve it.
 
         The freshness dict is the observable half of this method and is published on the frame:
@@ -2026,7 +2032,7 @@ class MutualFundClient:
         frame.attrs.update(freshness)
         return frame
 
-    def latest_workbook_url(self, *, url: str = "") -> Optional[str]:
+    def latest_workbook_url(self, *, url: str = "") -> str | None:
         """Return the ``ExcelUrl`` of the most recent month that has a numeric workbook."""
         index = self.monthly_index(url=url)
         with_wb = index[index["HasWorkbook"] & index["ExcelUrl"].notna()]
@@ -2038,7 +2044,7 @@ class MutualFundClient:
         self,
         workbook_url: str,
         *,
-        month: Optional[Union[str, _date, datetime]] = None,
+        month: Union[str, _date, datetime] | None = None,
     ) -> pd.DataFrame:
         """One month's category-level flows, in INR crore.
 
@@ -2061,7 +2067,7 @@ class MutualFundClient:
         frame.attrs.update(freshness)
         return frame
 
-    def coverage(self, *, url: str = "") -> Dict[str, Any]:
+    def coverage(self, *, url: str = "") -> dict[str, Any]:
         """Numeric-coverage summary of the live index."""
         return amfi_workbook_coverage(self.monthly_index(url=url))
 
@@ -2081,7 +2087,7 @@ def amfi_monthly_index(*, url: str = "") -> pd.DataFrame:
 
 
 def amfi_monthly_report(
-    workbook_url: str, *, month: Optional[Union[str, _date, datetime]] = None
+    workbook_url: str, *, month: Union[str, _date, datetime] | None = None
 ) -> pd.DataFrame:
     """Module shortcut for :meth:`MutualFundClient.monthly_report`."""
     return _default_mutual_fund_client().monthly_report(workbook_url, month=month)

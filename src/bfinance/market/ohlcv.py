@@ -3,7 +3,8 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Union
+from typing import Any, Literal, Mapping, Sequence, Union
+
 import numpy as np
 import pandas as pd
 
@@ -258,7 +259,7 @@ def _select_symbol_rows(market: pd.DataFrame, symbol: str) -> pd.DataFrame:
 
 def _dividend_adjustment_factor(
     df: pd.DataFrame,
-    split_factor: Optional[pd.Series] = None,
+    split_factor: pd.Series | None = None,
 ) -> pd.Series:
     """Cumulative DIVIDEND factor per bar, from the actions already merged into ``df``.
 
@@ -342,9 +343,9 @@ def _split_adjustment_factor(index: pd.DatetimeIndex, splits) -> pd.Series:
 
 def _incomplete_adjustment(
     symbol: str,
-    extra: Optional[dict],
-    df: Optional[pd.DataFrame] = None,
-) -> Optional[dict]:
+    extra: dict | None,
+    df: pd.DataFrame | None = None,
+) -> dict | None:
     """Describe the action classes the feed recorded that this engine declined to convert.
 
     Returns ``None`` when nothing was declined, else a dict carrying a machine-readable ``reason``,
@@ -400,14 +401,14 @@ def _incomplete_adjustment(
             return None
         structural = declined
     raw_dates = extra.get("bfinance_structural_action_dates")
-    in_window_dates: Optional[List[str]] = None
+    in_window_dates: list[str] | None = None
     if raw_dates and df is not None and not df.empty:
         first_bar = pd.Timestamp(df.index[0])
         if first_bar.tzinfo is not None:
             first_bar_date = first_bar.tz_convert(IST).normalize().tz_localize(None)
         else:
             first_bar_date = first_bar.normalize()
-        parsed_dates: List[str] = []
+        parsed_dates: list[str] = []
         has_unparseable = False
         for raw_dt in raw_dates:
             try:
@@ -497,10 +498,10 @@ def _resample_ohlcv(df: pd.DataFrame, rule: str) -> pd.DataFrame:
 #: Coarseness order, so "delivered is coarser than requested" is a comparison and not a
 #: guess. ``None`` is not in here: an interval that cannot be determined is a third thing,
 #: neither finer nor coarser, and it must not be silently treated as the finest.
-_INTERVAL_RANK: Dict[str, int] = {"1d": 0, "1wk": 1, "1mo": 2}
+_INTERVAL_RANK: dict[str, int] = {"1d": 0, "1wk": 1, "1mo": 2}
 
 
-def _infer_bar_interval(index) -> Optional[str]:
+def _infer_bar_interval(index) -> str | None:
     """
     The bar spacing a frame actually carries, read off its own index, or ``None``.
 
@@ -541,7 +542,7 @@ def _infer_bar_interval(index) -> Optional[str]:
     return None
 
 
-def _interval_mismatch_detail(requested: str, delivered: Optional[str]) -> Optional[str]:
+def _interval_mismatch_detail(requested: str, delivered: str | None) -> str | None:
     """
     A sentence naming the coarser-than-requested case, or ``None`` when there is none.
 
@@ -606,9 +607,9 @@ def _auto_adjust_refusal(
     *,
     synthetic: bool,
     actions: bool,
-    actions_source: Optional[str],
+    actions_source: str | None,
     actions_detail: str,
-) -> Optional[str]:
+) -> str | None:
     """
     Why ``auto_adjust=True`` cannot be answered honestly on this call, or ``None`` when it can.
 
@@ -695,7 +696,7 @@ def _approximation_unadjusted_detail(
     symbol: str,
     *,
     auto_adjust: bool,
-    actions_source: Optional[str],
+    actions_source: str | None,
     actions_detail: str,
 ) -> str:
     """
@@ -898,15 +899,15 @@ class PriceSourceRouter:
             one test's recorded failure reorders a later test's try-order.
     """
 
-    registry: Optional[Any] = None
-    fetch: Optional[Any] = None
-    health: Optional[Any] = None
+    registry: Any | None = None
+    fetch: Any | None = None
+    health: Any | None = None
 
 
 def resolve_price_source_names(
-    source: Optional[str] = None,
-    sources: Optional[Sequence[str]] = None,
-    registry: Optional[Any] = None,
+    source: str | None = None,
+    sources: Sequence[str] | None = None,
+    registry: Any | None = None,
 ) -> tuple:
     """
     The ordered, de-duplicated price-source names a call asked for, validated up front.
@@ -933,7 +934,7 @@ def resolve_price_source_names(
             this is a caller bug in a caller-facing argument, and :class:`ValueError` is what the
             neighbouring ``ohlc`` and ``period`` refusals raise, so one ``except`` covers all three.
     """
-    ordered: List[str] = []
+    ordered: list[str] = []
     for candidate in ((source,) if source is not None else ()) + tuple(sources or ()):
         name = str(candidate).strip()
         if name and name not in ordered:
@@ -985,7 +986,7 @@ def _ist_today() -> pd.Timestamp:
     return pd.Timestamp.now(tz=IST).normalize()
 
 
-def _immutable_boundary(on: Optional[pd.Timestamp] = None) -> Optional[pd.Timestamp]:
+def _immutable_boundary(on: pd.Timestamp | None = None) -> pd.Timestamp | None:
     """
     The newest day whose archive file is final: the last Mon-Fri strictly before ``on`` (or today).
 
@@ -1100,7 +1101,7 @@ def _prefix_and_tail(
     return merged
 
 
-def _empty_symbol_rows(market: Optional[pd.DataFrame]) -> pd.DataFrame:
+def _empty_symbol_rows(market: pd.DataFrame | None) -> pd.DataFrame:
     """
     No rows for one symbol, as a frame the merge and the cache know what to do with.
 
@@ -1356,7 +1357,7 @@ class OHLCVEngine:
     }
 
     def __init__(self, screener_client: ScreenerClient, corporate_actions_client=None,
-                 price_sources: Optional[PriceSourceRouter] = None,
+                 price_sources: PriceSourceRouter | None = None,
                  price_cache=None):
         """Args:
         screener_client: the Screener.in client, used by the legacy close-only path and by the
@@ -1414,8 +1415,8 @@ class OHLCVEngine:
         symbol: str,
         period: str = "1mo",
         interval: str = "1d",
-        start: Optional[Union[str, datetime]] = None,
-        end: Optional[Union[str, datetime]] = None,
+        start: Union[str, datetime] | None = None,
+        end: Union[str, datetime] | None = None,
         prepost: bool = False,
         actions: bool = True,
         auto_adjust: bool = True,
@@ -1428,9 +1429,9 @@ class OHLCVEngine:
         ohlc: Literal["bhavcopy", "synthetic"] = "bhavcopy",
         adjust_corporate_actions: bool = True,
         mirror=None,
-        source: Optional[str] = None,
-        sources: Optional[Sequence[str]] = None,
-        requires: Optional[Sequence[str]] = None,
+        source: str | None = None,
+        sources: Sequence[str] | None = None,
+        requires: Sequence[str] | None = None,
     ) -> pd.DataFrame:
         """
         Fetch historical OHLCV DataFrame matching exact yfinance schema:
@@ -2412,12 +2413,12 @@ class OHLCVEngine:
         self,
         symbol: str,
         clean_symbol: str,
-        start: Optional[Union[str, datetime]],
-        end: Optional[Union[str, datetime]],
+        start: Union[str, datetime] | None,
+        end: Union[str, datetime] | None,
         days: int,
         names: Sequence[str],
         mirror,
-        requires: Optional[Sequence[str]] = None,
+        requires: Sequence[str] | None = None,
     ) -> tuple:
         """Bars from the source cascade, plus the transport, provenance and window records.
 
@@ -2597,8 +2598,8 @@ class OHLCVEngine:
             from bfinance.sources.registry import DEFAULT
 
             reg = DEFAULT
-        shared: Optional[set] = None
-        published: Dict[str, list] = {}
+        shared: set | None = None
+        published: dict[str, list] = {}
         for name in names:
             spec = reg.source(name)
             if spec is None:  # pragma: no cover - resolve_price_source_names already refused it
@@ -2641,7 +2642,7 @@ class OHLCVEngine:
         resolution's own record wins on any source both know about, so this can add rows and never
         overwrite one; the order is the try-order either way, which is the order a reader needs.
         """
-        records: Dict[str, dict] = {}
+        records: dict[str, dict] = {}
 
         def _payload(attempt) -> dict:
             return {
@@ -2720,7 +2721,7 @@ class OHLCVEngine:
         )
 
     @staticmethod
-    def _brief(reason: Optional[str]) -> str:
+    def _brief(reason: str | None) -> str:
         """A failure reason on one line, whole.
 
         :func:`bfinance.sources.cascade._short` already collapses a traceback into
@@ -2730,7 +2731,7 @@ class OHLCVEngine:
         return " ".join((reason or "").split())
 
     @staticmethod
-    def _first_sentence(reason: Optional[str]) -> str:
+    def _first_sentence(reason: str | None) -> str:
         """The leading sentence of a skip reason, with the registry's note taken back off it.
 
         A basis skip reads ``"publishes only the split_adjusted basis, and the as_traded basis was
@@ -2907,7 +2908,7 @@ class OHLCVEngine:
         synthetic: bool,
         actions: bool,
         adjust_corporate_actions: bool,
-        actions_source: Optional[str],
+        actions_source: str | None,
         actions_detail: str,
         share_count_observable: bool = True,
     ) -> tuple:
@@ -3035,7 +3036,7 @@ class OHLCVEngine:
 
     async def _fetch_bhavcopy_bars(
         self, symbol: str, clean_symbol: str,
-        start: Optional[Union[str, datetime]], end: Optional[Union[str, datetime]],
+        start: Union[str, datetime] | None, end: Union[str, datetime] | None,
         days: int, raise_errors: bool = False, mirror=None,
     ) -> tuple:
         """
@@ -3136,13 +3137,13 @@ class OHLCVEngine:
         self,
         symbol: str,
         clean_symbol: str,
-        start: Optional[Union[str, datetime]],
-        end: Optional[Union[str, datetime]],
+        start: Union[str, datetime] | None,
+        end: Union[str, datetime] | None,
         days: int,
         raise_errors: bool,
         mirror,
         *,
-        requires: Optional[Sequence[str]],
+        requires: Sequence[str] | None,
         policy: str,
     ) -> tuple:
         """Primary v3 path: read raw bars from LakeClient (<5ms local / ~120ms remote), falling back only under lake_first."""
@@ -3580,7 +3581,7 @@ class OHLCVEngine:
 
     async def _rows_around_the_immutable_boundary(
         self, cache, symbol: str, clean_symbol: str, start_iso: str, end_iso: str, exchange: str,
-    ) -> Optional[pd.DataFrame]:
+    ) -> pd.DataFrame | None:
         """
         The window read the store can never hold: keep the immutable prefix, fetch the tail.
 
@@ -3647,7 +3648,7 @@ class OHLCVEngine:
             # A closed window, or one with nothing immutable in it. Either way the store can hold the
             # window as it stands, and the plain read below is what answers it.
             return None
-        captured: Dict[str, pd.DataFrame] = {}
+        captured: dict[str, pd.DataFrame] = {}
 
         def _whole_window_for_the_prefix() -> pd.DataFrame:
             """One read of the whole window; the store is offered only its immutable part."""
@@ -3726,7 +3727,7 @@ class OHLCVEngine:
 
     @staticmethod
     def _tidy_bars(
-        symbol: str, rows: pd.DataFrame, attrs: Optional[dict] = None, label: str = "bhavcopy",
+        symbol: str, rows: pd.DataFrame, attrs: dict | None = None, label: str = "bhavcopy",
         required: Sequence[str] = ("Open", "High", "Low", "Close"),
     ) -> pd.DataFrame:
         """
@@ -3795,7 +3796,7 @@ class OHLCVEngine:
         return merged
 
     @staticmethod
-    def _window_start(start: Optional[Union[str, datetime]], days: int) -> pd.Timestamp:
+    def _window_start(start: Union[str, datetime] | None, days: int) -> pd.Timestamp:
         """Inclusive window start, tz-aware IST, derived from ``start`` or the period length."""
         if start is not None:
             start_ts = pd.to_datetime(start)

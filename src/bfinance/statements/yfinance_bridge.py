@@ -87,7 +87,6 @@ here blends two providers' rows into one result.
 from __future__ import annotations
 
 import logging
-from typing import Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -125,7 +124,7 @@ COLLIDING_ROWS_ATTR = "bfinance_statements_colliding_rows"
 
 def _labelled_statement(
     result: StatementResult,
-) -> Tuple[FinancialStatement, Dict[str, Tuple[str, ...]]]:
+) -> tuple[FinancialStatement, dict[str, tuple[str, ...]]]:
     """The label-keyed statement, plus every label two or more row ids resolve to.
 
     Rows are keyed by display label, so two ids sharing an ``sstr`` address one row. The **first**
@@ -142,9 +141,9 @@ def _labelled_statement(
         ``{label: (ids…)}`` in result order, the first of which is the surviving row. Empty when
         every label is unique, which is the normal case.
     """
-    rows: Dict[str, List[Optional[float]]] = {}
-    owner_of: Dict[str, str] = {}
-    colliding: Dict[str, List[str]] = {}
+    rows: dict[str, list[float | None]] = {}
+    owner_of: dict[str, str] = {}
+    colliding: dict[str, list[str]] = {}
     for metric, values in result.rows.items():
         label = result.row_labels.get(metric, metric)
         if label in rows:
@@ -231,7 +230,7 @@ def result_to_yfinance_frame(result: StatementResult) -> pd.DataFrame:
     # at all, so the row the frame does hold under that label is decided by the survivor's unit
     # alone. Deciding on the label instead would scale both partners of a collision straddling
     # "Cr" and "%", or neither.
-    label_for: Dict[str, str] = {
+    label_for: dict[str, str] = {
         metric: result.row_labels.get(metric, metric) for metric in result.rows
     }
     shadowed = {metric for ids in colliding.values() for metric in ids[1:]}

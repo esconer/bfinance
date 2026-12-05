@@ -44,7 +44,7 @@ import logging
 import os
 import random
 import re
-from typing import Any, Dict, Optional
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -171,7 +171,7 @@ class MarketLensClient:
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = 100.0,
     ) -> None:
         self.timeout = timeout
@@ -181,16 +181,16 @@ class MarketLensClient:
 
     # ---------------------------------------------------------------- internals
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "User-Agent": random.choice(USER_AGENTS),
             "Accept": "application/json, text/plain, */*",
             "Accept-Language": "en-US,en;q=0.9",
         }
 
-    async def _get_json(self, url: str) -> Dict[str, Any]:
+    async def _get_json(self, url: str) -> dict[str, Any]:
         """GET with retry on 429/5xx/network. Raises typed errors, never returns None."""
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
 
         for attempt in range(self.max_retries):
             # No anti-bot to evade, but the 30Y payloads are large — be polite. Shared,
@@ -244,7 +244,7 @@ class MarketLensClient:
         ) from last_error
 
     @staticmethod
-    def _parse(payload: Dict[str, Any], symbol: str, period: str) -> pd.DataFrame:
+    def _parse(payload: dict[str, Any], symbol: str, period: str) -> pd.DataFrame:
         """Turn a MarketLens payload into a DataFrame.
 
         Daily periods yield a naive ``DatetimeIndex``; ``1D`` yields a tz-aware IST index because
@@ -425,7 +425,7 @@ class MarketLensClient:
         return run_async(self.search_async(query, limit=limit))
 
 
-_DEFAULT_CLIENT: Optional[MarketLensClient] = None
+_DEFAULT_CLIENT: MarketLensClient | None = None
 
 
 def _default_client() -> MarketLensClient:

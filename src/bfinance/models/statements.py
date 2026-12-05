@@ -20,15 +20,15 @@ yfinance period order. The two are deliberately not the same thing.
 """
 
 import re
-from typing import Dict, Iterable, List, Optional, Set, Tuple
-from pydantic import BaseModel, Field
+from typing import Iterable
+
 import pandas as pd
+from pydantic import BaseModel, Field
 
 from bfinance.utils.exceptions import ParsingError
 
-
 #: Indian (Screener.in) row label -> generic yfinance-style row label.
-INDIAN_TO_YFINANCE_LABELS: Dict[str, str] = {
+INDIAN_TO_YFINANCE_LABELS: dict[str, str] = {
     "Sales": "Total Revenue",
     "Revenue": "Total Revenue",
     "Expenses": "Total Expenses",
@@ -115,7 +115,7 @@ _NON_MONETARY_PREFIXES = (
 #: Known tooltip-polluted Screener.in row labels from pre-existing cached profiles.
 #: Each tuple maps a polluted pattern (with or without space before the tooltip prose)
 #: back to its canonical clean row label.
-_TOOLTIP_LABEL_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+_TOOLTIP_LABEL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"^CFO/EBITDA(?:\s*\+)?(?:\s+[A-Za-z]|:\s*|[A-Z][a-z]).+$"),
         "CFO/EBITDA",
@@ -158,7 +158,7 @@ def _sanitize_row_label(label: object) -> object:
     return label
 
 
-def _rows_to_scale(source_labels: Iterable[str]) -> Set[str]:
+def _rows_to_scale(source_labels: Iterable[str]) -> set[str]:
     """
     The rows :data:`CR_TO_RS` may convert, named by the **output** label a caller reads.
 
@@ -230,8 +230,8 @@ class FinancialStatement(BaseModel):
     """
     Generic financial table model (P&L, Balance Sheet, Cash Flow, Quarters, Ratios).
     """
-    headers: List[str] = Field(default_factory=list)
-    rows: Dict[str, List[Optional[float]]] = Field(default_factory=dict)
+    headers: list[str] = Field(default_factory=list)
+    rows: dict[str, list[float | None]] = Field(default_factory=dict)
 
     @property
     def empty(self) -> bool:
@@ -271,7 +271,7 @@ class FinancialStatement(BaseModel):
             return df.T
         return df
 
-    def get_metric(self, metric_name: str) -> Dict[str, Optional[float]]:
+    def get_metric(self, metric_name: str) -> dict[str, float | None]:
         """Get metric values mapped by period."""
         if metric_name not in self.rows:
             # Case-insensitive match
@@ -281,7 +281,7 @@ class FinancialStatement(BaseModel):
             return {}
         return dict(zip(self.headers, self.rows[metric_name]))
 
-    def to_yfinance(self, *, scalable_rows: Optional[Iterable[str]] = None) -> pd.DataFrame:
+    def to_yfinance(self, *, scalable_rows: Iterable[str] | None = None) -> pd.DataFrame:
         """
         Return the yfinance-shaped copy: ``DatetimeIndex`` columns **newest first**, absolute
         rupees, generic row labels.

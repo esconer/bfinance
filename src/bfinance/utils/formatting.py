@@ -2,10 +2,10 @@
 Number formatting and parsing utilities with Indian numbering localization (₹, Cr, Lakh).
 """
 
-from typing import Any, List, Optional, Union
+from typing import Any, Union
 
 
-def parse_indian_number(text: Optional[Union[str, int, float]]) -> Optional[float]:
+def parse_indian_number(text: Union[str, int, float] | None) -> float | None:
     """
     Parse a numeric string formatted in Indian notation into a float.
     Handles '₹', 'Cr', 'L', '%', commas, negative signs, brackets for negative '(123.4)'.
@@ -56,7 +56,7 @@ def parse_indian_number(text: Optional[Union[str, int, float]]) -> Optional[floa
 
 
 def format_inr(
-    amount: Optional[Union[int, float]],
+    amount: Union[int, float] | None,
     unit: str = "auto",
     decimals: int = 2,
 ) -> str:
@@ -122,8 +122,8 @@ def extract_screener_row_label(cell: Any, *, trailing_plus_only: bool = False) -
     """Extract a Screener table row label while excluding nested tooltip/prose elements."""
     from bs4 import NavigableString, Tag
 
-    def _collect(node: Any) -> List[str]:
-        parts: List[str] = []
+    def _collect(node: Any) -> list[str]:
+        parts: list[str] = []
         direct_text_present = any(
             isinstance(ch, NavigableString) and str(ch).strip()
             for ch in node.children

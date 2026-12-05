@@ -43,7 +43,7 @@ just needs the provenance of each segment kept, which it is.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Iterable, Mapping, Sequence
 
 from .errors import BasisMismatchError
 from .model import Basis, cross_basis_note
@@ -76,7 +76,7 @@ class Segment:
     source: str
     basis: Basis
     values: Mapping[str, Any]
-    as_of: Optional[Any] = None
+    as_of: Any | None = None
 
     def __post_init__(self) -> None:
         if not self.source:
@@ -102,9 +102,9 @@ class Segment:
 
 def segment_of(
     resolved: Any,
-    values: Optional[Mapping[str, Any]] = None,
+    values: Mapping[str, Any] | None = None,
     *,
-    periods: Optional[Sequence[str]] = None,
+    periods: Sequence[str] | None = None,
 ) -> Segment:
     """Build one :class:`Segment` from a resolved value, refusing anything that is not a series.
 
@@ -162,7 +162,7 @@ def segment_of(
     )
 
 
-def _read_periods(value: Any, periods: Optional[Sequence[str]]) -> Dict[str, Any]:
+def _read_periods(value: Any, periods: Sequence[str] | None) -> dict[str, Any]:
     """The period -> value mapping of a frame, from its columns or its index.
 
     Both shapes because both are real: a screener chart frame is period-major (columns are dates),
@@ -217,7 +217,7 @@ class BasisHop:
     before_value: Any = None
     after_value: Any = None
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         """JSON-safe, for an ``attrs`` cell or a log line."""
         return {
             "period": self.period,
@@ -248,8 +248,8 @@ class Series:
             surprised by a recomputed value.
     """
 
-    segments: Tuple[Segment, ...]
-    hops: Tuple[BasisHop, ...] = ()
+    segments: tuple[Segment, ...]
+    hops: tuple[BasisHop, ...] = ()
     basis_mismatch: bool = field(default=False)
 
     def __post_init__(self) -> None:
@@ -275,7 +275,7 @@ class Series:
         ordered = tuple(sorted(segments, key=_first_period))
         if not ordered:
             raise ValueError("a Series needs at least one segment")
-        hops: List[BasisHop] = []
+        hops: list[BasisHop] = []
         for earlier, later in zip(ordered, ordered[1:]):
             # Seam detection goes through Basis.comparable, the one policy in the package, rather
             # than an identity test written here. Two places deciding comparability is how a
@@ -304,7 +304,7 @@ class Series:
         """Whether this series is on one basis throughout and so can be reduced to a series."""
         return not self.basis_mismatch
 
-    def frame(self) -> Dict[str, Any]:
+    def frame(self) -> dict[str, Any]:
         """The periods -> values mapping, or a refusal.
 
         This is the method a caller reaches for when they want one thing, so it is the method
@@ -318,7 +318,7 @@ class Series:
         """
         if self.basis_mismatch:
             raise BasisMismatchError(self._mismatch_message())
-        merged: Dict[str, Any] = {}
+        merged: dict[str, Any] = {}
         for segment in self.segments:
             for period, value in segment.values.items():
                 if period in merged:
@@ -359,28 +359,28 @@ class Series:
 
     # -- provenance --------------------------------------------------------- #
 
-    def periods(self) -> Tuple[str, ...]:
+    def periods(self) -> tuple[str, ...]:
         """Every period, sorted, across all segments."""
         found = {period for segment in self.segments for period in segment.values}
         return tuple(sorted(found))
 
-    def sources(self) -> Tuple[str, ...]:
+    def sources(self) -> tuple[str, ...]:
         """The sources in this series, in segment order, duplicates collapsed."""
-        seen: List[str] = []
+        seen: list[str] = []
         for segment in self.segments:
             if segment.source not in seen:
                 seen.append(segment.source)
         return tuple(seen)
 
-    def bases(self) -> Tuple[Basis, ...]:
+    def bases(self) -> tuple[Basis, ...]:
         """Every basis present, in segment order."""
-        seen: List[Basis] = []
+        seen: list[Basis] = []
         for segment in self.segments:
             if segment.basis not in seen:
                 seen.append(segment.basis)
         return tuple(seen)
 
-    def as_of(self) -> Optional[Any]:
+    def as_of(self) -> Any | None:
         """The newest currency stamp across the segments, or ``None`` if none carries one.
 
         The newest, because that is what a caller wants on a stitched series: how stale is the

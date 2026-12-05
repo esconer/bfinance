@@ -25,7 +25,7 @@ arithmetically -- a schedule, not market data.
 """
 
 from datetime import datetime, timedelta
-from typing import List, Optional, Tuple
+
 import pandas as pd
 
 from bfinance.models.options import OptionChain
@@ -60,8 +60,8 @@ class DerivativesEngine:
 
     @classmethod
     def resolve_options(
-        cls, symbol: str, fo_symbols: Optional[List[str]] = None
-    ) -> Tuple[str, ...]:
+        cls, symbol: str, fo_symbols: list[str] | None = None
+    ) -> tuple[str, ...]:
         """
         Parity helper: return () unless `symbol` is in a real F&O membership
         list (yfinance 1.7.0 returns () for all NSE underlyings probed).
@@ -95,7 +95,7 @@ class DerivativesEngine:
         return OptionChain(calls=empty_calls, puts=empty_puts)
 
     @classmethod
-    def get_upcoming_expiries(cls) -> Tuple[str, ...]:
+    def get_upcoming_expiries(cls) -> tuple[str, ...]:
         """
         The NSE monthly F&O expiry dates: the last Thursday of each upcoming month.
 
@@ -141,7 +141,7 @@ class DerivativesEngine:
 
     @classmethod
     def generate_option_chain(
-        cls, symbol: str, cmp: float, expiry_date: Optional[str] = None
+        cls, symbol: str, cmp: float, expiry_date: str | None = None
     ) -> OptionChain:
         """
         **Removed — this used to fabricate an option chain, and that was worse than nothing.**

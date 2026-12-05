@@ -110,7 +110,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Mapping
 from urllib.parse import unquote
 
 import pandas as pd
@@ -123,7 +123,6 @@ from .tables import (
     TableSignature,
     find_table_elements,
 )
-
 
 #: Public surface of this module. Without it, ``from bfinance.trendlyne.sectors import *``
 #: binds the module's own imports as well as its API -- ``bs4``, ``json``, ``re``, ``pandas``
@@ -288,7 +287,7 @@ def self_route(kind: str) -> str:
 # ------------------------------------------------------------------ 1. classification
 
 
-def parse_classification(html: str) -> Dict[str, TrendlyneGroup]:
+def parse_classification(html: str) -> dict[str, TrendlyneGroup]:
     """The sector and industry of the symbol whose page this is, read from the breadcrumb.
 
     **Free.** This parses the page the client already fetches for the per-symbol OHLC token, so
@@ -314,7 +313,7 @@ def parse_classification(html: str) -> Dict[str, TrendlyneGroup]:
             guess; the two facts on the page contradict each other and that is reported.
     """
     soup = BeautifulSoup(html or "", "lxml")
-    out: Dict[str, TrendlyneGroup] = {}
+    out: dict[str, TrendlyneGroup] = {}
     for anchor in soup.select('a[property="item"][typeof="WebPage"]'):
         span = anchor.find("span", attrs={"property": "name"})
         if span is None:
@@ -335,7 +334,7 @@ def parse_classification(html: str) -> Dict[str, TrendlyneGroup]:
 # ------------------------------------------------------------------ 2. taxonomy
 
 
-def parse_taxonomy(html: str) -> Dict[str, TrendlyneGroup]:
+def parse_taxonomy(html: str) -> dict[str, TrendlyneGroup]:
     """The complete sector and industry vocabulary, harvested from one page.
 
     Any sector or industry page carries ``<select id="JS_diviGroupSelector">`` with **164 options
@@ -369,8 +368,8 @@ def parse_taxonomy(html: str) -> Dict[str, TrendlyneGroup]:
             f"ids, so this page is not a group page, or the markup changed."
         )
 
-    out: Dict[str, TrendlyneGroup] = {}
-    unparsed: List[str] = []
+    out: dict[str, TrendlyneGroup] = {}
+    unparsed: list[str] = []
     for option in select.find_all("option"):
         value = str(option.get("value") or "").strip()
         text = option.get_text(" ", strip=True)
@@ -409,7 +408,7 @@ def _route_pattern(kind: str) -> "re.Pattern[str]":
     return _SECTOR_PATH_RE if kind == "sector" else _INDUSTRY_PATH_RE
 
 
-def declared_group(html: str) -> Optional[TrendlyneGroup]:
+def declared_group(html: str) -> TrendlyneGroup | None:
     """The group **this page is about**, from the one option trendlyne marks ``selected``.
 
     A group page's taxonomy select carries all 164 options but marks exactly one ``selected`` —
@@ -447,7 +446,7 @@ def declared_group(html: str) -> Optional[TrendlyneGroup]:
     return None
 
 
-def taxonomy_counts(taxonomy: Mapping[str, TrendlyneGroup]) -> Dict[str, int]:
+def taxonomy_counts(taxonomy: Mapping[str, TrendlyneGroup]) -> dict[str, int]:
     """``{"sectors": 31, "industries": 133, "total": 164}`` — a shape check, not a constant.
 
     Returned rather than asserted so a caller can log what the page actually carried, and so a
@@ -481,7 +480,7 @@ class ConstituentResult:
     """
 
     frame: pd.DataFrame
-    group: Optional[TrendlyneGroup]
+    group: TrendlyneGroup | None
     row_count: int
     sector_market_cap: float
     escaped_ampersand_rows: int
@@ -498,7 +497,7 @@ class ConstituentResult:
         return self.row_count > 0 and self.row_count % SUSPICIOUS_ROW_MULTIPLE == 0
 
 
-def _float_or_none(value: Optional[str]) -> Optional[float]:
+def _float_or_none(value: str | None) -> float | None:
     """``data-order`` to float, or ``None`` when the attribute is absent or unparseable.
 
     Returns ``None`` rather than 0 or ``NaN`` for a missing value: a zero market cap would put the
@@ -566,9 +565,9 @@ def parse_constituents(html: str) -> ConstituentResult:
 
 def _constituents_from_table(table: Any) -> ConstituentResult:
     """Walk the constituent table element. Split out so the trim-neutrality check can call it."""
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     escaped = 0
-    seen: Dict[str, int] = {}
+    seen: dict[str, int] = {}
     for position, tr in enumerate(table.find_all("tr")):
         anchor = tr.find("a", class_="stockrow")
         if anchor is None:
@@ -702,8 +701,8 @@ def parse_industry_aggregate(html: str) -> pd.DataFrame:
 def constituent_attrs(
     result: ConstituentResult,
     *,
-    source_url: Optional[str] = None,
-) -> Dict[str, Any]:
+    source_url: str | None = None,
+) -> dict[str, Any]:
     """The ``attrs`` for a constituent frame: provenance, the count, and the cap flag.
 
     Assembled here rather than through
@@ -717,7 +716,7 @@ def constituent_attrs(
     ``bfinance_trendlyne_rows_suspiciously_capped``: a server-side truncation is invisible in the
     frame itself, so the count and the flag travel with it.
     """
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         "bfinance_provenance": PROVENANCE,
         "bfinance_trendlyne_table": CONSTITUENTS_SIG,
         "bfinance_trendlyne_constituent_rows": result.row_count,
@@ -744,7 +743,7 @@ def constituent_attrs(
     return attrs
 
 
-def load_signatures() -> Tuple[TableSignature, TableSignature]:
+def load_signatures() -> tuple[TableSignature, TableSignature]:
     """The two group-page signatures, fetched from the registry.
 
     Exposed so a caller (and the test suite) can assert that the names this module uses really are
@@ -759,7 +758,7 @@ def load_signatures() -> Tuple[TableSignature, TableSignature]:
     return SIGNATURES[CONSTITUENTS_SIG], SIGNATURES[AGGREGATE_SIG]
 
 
-def sparkline_points(value: Optional[str]) -> List[float]:
+def sparkline_points(value: str | None) -> list[float]:
     """The ``v`` list of a ``data-sparkline`` value, or ``[]`` when there is none.
 
     Split out so the sparkline's shape is checkable in a test without a caller having to know it

@@ -45,8 +45,8 @@ Prices are rupees per share. ``rsi``/``adx``/``pct_b`` are dimensionless (0-100,
 deviations. Read them here rather than inferring them from a caller.
 """
 
-from typing import Any, Dict, Optional
 import math
+from typing import Any
 
 import pandas as pd
 
@@ -261,7 +261,7 @@ class TechnicalIndicators:
     @classmethod
     def macd(
         cls, frame: Any, fast: int = 12, slow: int = 26, signal: int = 9
-    ) -> Dict[str, pd.Series]:
+    ) -> dict[str, pd.Series]:
         """
         MACD lines: ``{"macd": ..., "signal": ..., "histogram": ...}``, all rupees per share.
 
@@ -334,7 +334,7 @@ class TechnicalIndicators:
     @classmethod
     def bollinger(
         cls, frame: Any, window: int = 20, n_std: float = 2.0
-    ) -> Dict[str, pd.Series]:
+    ) -> dict[str, pd.Series]:
         """
         Bollinger bands: ``{"mid", "upper", "lower", "pct_b"}`` -- three in rupees, one a ratio.
 
@@ -377,7 +377,7 @@ class TechnicalIndicators:
     PIVOT_LEVELS = ("pp", "s1", "s2", "s3", "r1", "r2", "r3")
 
     @classmethod
-    def pivots(cls, frame: Any) -> Optional[Dict[str, Dict[str, Optional[float]]]]:
+    def pivots(cls, frame: Any) -> dict[str, dict[str, float | None]] | None:
         """
         Pivot, support and resistance levels for all four families, in rupees per share.
 
@@ -422,7 +422,7 @@ class TechnicalIndicators:
 
         h, l, c = float(h), float(l), float(c)
         spread = h - l
-        pivots: Dict[str, Dict[str, Optional[float]]] = {}
+        pivots: dict[str, dict[str, float | None]] = {}
         for family in cls.PIVOT_FAMILIES:
             if family == "woodie":
                 pp = (h + l + 2.0 * c) / 4.0
@@ -458,7 +458,7 @@ class TechnicalIndicators:
         return pivots
 
     @staticmethod
-    def _range_levels(pp: float, high: float, low: float, spread: float) -> Dict[str, float]:
+    def _range_levels(pp: float, high: float, low: float, spread: float) -> dict[str, float]:
         """The shared six levels; only the pivot point differs between classic and Woodie."""
         return {
             "pp": pp,
@@ -487,7 +487,7 @@ class TechnicalIndicators:
     )
 
     @staticmethod
-    def _last_number(series: pd.Series) -> Optional[float]:
+    def _last_number(series: pd.Series) -> float | None:
         """The final bar's value, or ``None`` when it is NaN.
 
         The final bar specifically, not the last non-NaN value: a stale average read as though it
@@ -501,7 +501,7 @@ class TechnicalIndicators:
         return None if value != value else value
 
     @classmethod
-    def snapshot(cls, frame: Any) -> Dict[str, Any]:
+    def snapshot(cls, frame: Any) -> dict[str, Any]:
         """
         The latest value of every headline indicator, as one dict.
 
@@ -516,7 +516,7 @@ class TechnicalIndicators:
         the exception to "no windows to fill": it needs two bars, not twenty, so it is measured
         on frames where every indicator beside it is ``None``.
         """
-        summary: Dict[str, Any] = {key: None for key in cls.SNAPSHOT_KEYS}
+        summary: dict[str, Any] = {key: None for key in cls.SNAPSHOT_KEYS}
         if not isinstance(frame, pd.DataFrame) or frame.empty:
             return summary
 

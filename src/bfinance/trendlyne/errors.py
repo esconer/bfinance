@@ -66,8 +66,6 @@ rather than a per-request defect, so it is terminal and typed separately.
 
 from __future__ import annotations
 
-from typing import Optional
-
 from bfinance.utils.exceptions import (
     BFinanceError,
     ParsingError,
@@ -111,8 +109,8 @@ class TrendlyneHTTPError(TrendlyneError):
         self,
         message: str,
         *,
-        status_code: Optional[int] = None,
-        url: Optional[str] = None,
+        status_code: int | None = None,
+        url: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code

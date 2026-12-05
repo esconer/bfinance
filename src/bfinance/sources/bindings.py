@@ -42,8 +42,7 @@ specific confusion this package exists to prevent.
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable, Dict, Mapping
-
+from typing import Any, Callable, Mapping
 
 from bfinance.utils.async_bridge import run_async as _run_async
 
@@ -108,7 +107,7 @@ __all__ = [
 #: Dotted-path -> adapter, for the registry to name. Kept as a dict of strings to functions so a
 #: test can assert that every adapter this package references is present *without* calling
 #: :func:`load_adapter`, and therefore without importing a single source module.
-ADAPTERS: Dict[str, Callable[[Any, Mapping[str, Any]], Any]] = {}
+ADAPTERS: dict[str, Callable[[Any, Mapping[str, Any]], Any]] = {}
 
 
 def _register(path: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
@@ -146,7 +145,7 @@ def load_adapter(path: str) -> Callable[[Any, Mapping[str, Any]], Any]:
 #: Short name -> dotted path, so the registry table can name an adapter without repeating this
 #: module's own path eleven times. Values are strings; importing this module resolves no adapter
 #: and no source.
-PATH: Dict[str, str] = {
+PATH: dict[str, str] = {
     "lake": f"{__name__}.lake_read",
     "upstox": f"{__name__}.upstox_history",
     "statements": f"{__name__}.statements_cascade",
@@ -183,7 +182,7 @@ def call_entry(entry: Any, request: Mapping[str, Any]) -> Any:
         return _resolved(entry())
 
 
-def _require(request: Mapping[str, Any], *keys: str) -> Dict[str, Any]:
+def _require(request: Mapping[str, Any], *keys: str) -> dict[str, Any]:
     """The subset of ``request`` named by ``keys``, refusing a request that is missing one.
 
     Every adapter with a required argument goes through here, and the reason is not tidiness. A
@@ -317,7 +316,7 @@ def price_provider_history(entry: Any, request: Mapping[str, Any]) -> Any:
     other one. The registry row's note carries the basis measurement that decided which requests
     may reach this row.
     """
-    kwargs: Dict[str, Any] = dict(_require(request, "symbol"))
+    kwargs: dict[str, Any] = dict(_require(request, "symbol"))
     for optional in ("start", "end"):
         if request.get(optional) is not None:
             kwargs[optional] = request[optional]
@@ -522,7 +521,7 @@ def lake_read(entry: Any, request: Mapping[str, Any]) -> Any:
 
 @_register("bfinance.sources.bindings.upstox_history")
 def upstox_history(entry: Any, request: Mapping[str, Any]) -> Any:
-    kwargs: Dict[str, Any] = dict(_require(request, "symbol"))
+    kwargs: dict[str, Any] = dict(_require(request, "symbol"))
     for optional in ("start", "end", "exchange", "isin"):
         if request.get(optional) is not None:
             kwargs[optional] = request[optional]

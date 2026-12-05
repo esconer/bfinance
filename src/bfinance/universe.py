@@ -137,7 +137,7 @@ import os
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Sequence
 
 import httpx
 import pandas as pd
@@ -256,8 +256,8 @@ class HistoryUnavailableError(UniverseError):
         self,
         index_key: str,
         requested: str,
-        earliest: Optional[str],
-        latest: Optional[str],
+        earliest: str | None,
+        latest: str | None,
         reason: str,
     ) -> None:
         self.index_key = index_key
@@ -287,8 +287,8 @@ class IndexSpec:
     key: str
     filename: str
     label: str
-    nominal_size: Optional[int]
-    blocked_reason: Optional[str] = None
+    nominal_size: int | None
+    blocked_reason: str | None = None
 
     @property
     def usable(self) -> bool:
@@ -443,7 +443,7 @@ def list_indices() -> pd.DataFrame:
 # ------------------------------------------------------------------ parsing
 
 
-def _blank_to_none(value: Any) -> Optional[str]:
+def _blank_to_none(value: Any) -> str | None:
     if value is None:
         return None
     text = str(value).strip()
@@ -455,7 +455,7 @@ def parse_constituents(
     *,
     index: str = "",
     url: str = "",
-    retrieved_utc: Optional[str] = None,
+    retrieved_utc: str | None = None,
 ) -> pd.DataFrame:
     """Parse an NSE constituent CSV into a membership frame.
 
@@ -485,7 +485,7 @@ def parse_constituents(
     series_column = _find_column(reader.fieldnames, ("series",))
     isin_column = _find_column(reader.fieldnames, ("isin code", "isin"))
 
-    rows: list[dict[str, Optional[str]]] = []
+    rows: list[dict[str, str | None]] = []
     for record in reader:
         symbol = _blank_to_none(record.get(symbol_column))
         if not symbol:
@@ -508,7 +508,7 @@ def parse_constituents(
     return frame
 
 
-def _find_column(fieldnames: Sequence[str], wanted: Iterable[str]) -> Optional[str]:
+def _find_column(fieldnames: Sequence[str], wanted: Iterable[str]) -> str | None:
     lowered = {str(name).strip().lower(): str(name) for name in fieldnames}
     for candidate in wanted:
         if candidate in lowered:
@@ -527,11 +527,11 @@ def _frame_attrs(
     *,
     index: str,
     url: str = "",
-    retrieved_utc: Optional[str] = None,
+    retrieved_utc: str | None = None,
     basis: str = "current_snapshot",
-    as_of: Optional[str] = None,
-    coverage: Optional["Coverage"] = None,
-    archive_root: Optional[str] = None,
+    as_of: str | None = None,
+    coverage: "Coverage" | None = None,
+    archive_root: str | None = None,
 ) -> dict[str, Any]:
     """Provenance for every frame this module hands back.
 
@@ -580,7 +580,7 @@ def _stamp_archived(
     archive_root: str,
     as_of: str,
     observed_from: str,
-    retrieved_utc: Optional[str] = None,
+    retrieved_utc: str | None = None,
 ) -> pd.DataFrame:
     """Relabel a frame as an archived (not current) membership set."""
     frame.attrs.update(_frame_attrs(
@@ -604,8 +604,8 @@ class Coverage:
     """The window an archive can actually speak to, per index."""
 
     index_key: str
-    earliest: Optional[str]
-    latest: Optional[str]
+    earliest: str | None
+    latest: str | None
     snapshot_count: int
     run_count: int
 
@@ -659,7 +659,7 @@ class MembershipDiff:
     unchanged_symbols: tuple[str, ...]
     older_rows: int
     newer_rows: int
-    coverage: Optional["Coverage"] = None
+    coverage: "Coverage" | None = None
 
     @property
     def unchanged(self) -> int:
@@ -689,7 +689,7 @@ class MembershipDiff:
         return frame
 
 
-def _content_hash(members: list[dict[str, Optional[str]]]) -> str:
+def _content_hash(members: list[dict[str, str | None]]) -> str:
     """Order-independent hash of a membership set.
 
     Content-addressed so an unchanged re-read is recognised as the same snapshot and a re-ordered
@@ -703,13 +703,13 @@ def _content_hash(members: list[dict[str, Optional[str]]]) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _members_from_frame(frame: pd.DataFrame) -> list[dict[str, Optional[str]]]:
+def _members_from_frame(frame: pd.DataFrame) -> list[dict[str, str | None]]:
     missing = [c for c in MEMBERSHIP_COLUMNS if c not in frame.columns]
     if missing:
         raise UniverseError(
             f"membership frame is missing required columns {missing}; expected {list(MEMBERSHIP_COLUMNS)}"
         )
-    members: list[dict[str, Optional[str]]] = []
+    members: list[dict[str, str | None]] = []
     for record in frame[list(MEMBERSHIP_COLUMNS)].to_dict("records"):
         members.append({column: _blank_to_none(record.get(column)) for column in MEMBERSHIP_COLUMNS})
     return sorted(members, key=lambda row: row["symbol"] or "")
@@ -734,7 +734,7 @@ class UniverseArchive:
     FORMAT = "bfinance-universe-archive"
     VERSION = 1
 
-    def __init__(self, root: Optional[os.PathLike | str] = None) -> None:
+    def __init__(self, root: os.PathLike | str | None = None) -> None:
         if root is None:
             base = os.environ.get("BFINANCE_HOME") or os.path.join(
                 os.path.expanduser("~"), ".bfinance"
@@ -797,8 +797,8 @@ class UniverseArchive:
         index: str,
         frame: pd.DataFrame,
         *,
-        retrieved_utc: Optional[str] = None,
-        recorded_on: Optional[Any] = None,
+        retrieved_utc: str | None = None,
+        recorded_on: Any | None = None,
     ) -> RecordResult:
         """Append a successful read to the archive. Idempotent and cheap when nothing changed.
 
@@ -1005,7 +1005,7 @@ class UniverseArchive:
         index: str,
         as_of: Any,
         *,
-        retrieved_utc: Optional[str] = None,
+        retrieved_utc: str | None = None,
     ) -> pd.DataFrame:
         """Membership of an index **as of** a recorded date.
 
@@ -1120,12 +1120,12 @@ class UniverseArchive:
         self,
         index: str,
         *,
-        client: Optional[httpx.Client] = None,
+        client: httpx.Client | None = None,
         min_interval: float = MIN_REQUEST_INTERVAL,
         record: bool = True,
-        retrieved_utc: Optional[str] = None,
-        recorded_on: Optional[Any] = None,
-    ) -> tuple[pd.DataFrame, Optional[RecordResult]]:
+        retrieved_utc: str | None = None,
+        recorded_on: Any | None = None,
+    ) -> tuple[pd.DataFrame, RecordResult | None]:
         """Read the current membership from NSE and record it.
 
         Returns ``(frame, record_result)``. ``record_result`` is ``None`` when ``record=False``.
@@ -1204,7 +1204,7 @@ def _coerce_date(value: Any) -> date:
     raise UniverseError(f"cannot interpret {value!r} as a date")
 
 
-def _newest_effective_run(runs: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def _newest_effective_run(runs: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The newest run still in effect, skipping retired ones."""
     for run in reversed(runs):
         if run.get("superseded"):
@@ -1214,7 +1214,7 @@ def _newest_effective_run(runs: list[dict[str, Any]]) -> Optional[dict[str, Any]
     return None
 
 
-def _run_covering(runs: list[dict[str, Any]], day: str) -> Optional[dict[str, Any]]:
+def _run_covering(runs: list[dict[str, Any]], day: str) -> dict[str, Any] | None:
     """The run whose ``[from, to]`` range contains ``day``. ``to=None`` means open-ended."""
     for run in runs:
         if run.get("superseded"):
@@ -1236,8 +1236,8 @@ def default_archive() -> UniverseArchive:
 def isin_from_archive(
     symbol: str,
     *,
-    root: Optional[os.PathLike | str] = None,
-) -> Optional[str]:
+    root: os.PathLike | str | None = None,
+) -> str | None:
     """ISIN for ``symbol`` from index memberships already recorded on disk. Read-only.
 
     This is the fallback for a symbol the corporate-actions feed does not cover: it reads the
@@ -1279,7 +1279,7 @@ def isin_from_archive(
     if not snapshots.is_dir():
         return None
 
-    newest: Optional[tuple[str, str, str]] = None
+    newest: tuple[str, str, str] | None = None
     for path in sorted(snapshots.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))

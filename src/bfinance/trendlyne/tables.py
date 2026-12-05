@@ -114,7 +114,7 @@ import logging
 import re
 from dataclasses import dataclass
 from io import StringIO
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Iterable, Sequence, Union
 
 import pandas as pd
 from bs4 import BeautifulSoup, Tag
@@ -124,7 +124,6 @@ from .errors import (
     TrendlyneTableNotFoundError,
     TrendlyneTokenError,
 )
-
 
 #: Public surface of this module. Without it, ``from bfinance.trendlyne.sectors import *``
 #: binds the module's own imports as well as its API -- ``bs4``, ``json``, ``re``, ``pandas``
@@ -169,7 +168,7 @@ OHLC_TOKEN_RE = re.compile(r"/mapp/v1/stock/web/ohlc/\d+/([A-Za-z0-9=]+)/")
 _WHITESPACE_RE = re.compile(r"\s+")
 
 
-def normalize_header(text: Optional[str]) -> str:
+def normalize_header(text: str | None) -> str:
     """Fold a header cell to a comparable form: lowercased, whitespace-collapsed, unpunctuated
     at the edges.
 
@@ -195,11 +194,11 @@ class TableSignature:
     """
 
     name: str
-    required: Tuple[Tuple[str, ...], ...]
+    required: tuple[tuple[str, ...], ...]
     description: str = ""
 
 
-def _sig(name: str, *groups: Tuple[str, ...], description: str = "") -> TableSignature:
+def _sig(name: str, *groups: tuple[str, ...], description: str = "") -> TableSignature:
     return TableSignature(
         name=name,
         required=tuple(tuple(normalize_header(a) for a in group) for group in groups),
@@ -212,7 +211,7 @@ def _sig(name: str, *groups: Tuple[str, ...], description: str = "") -> TableSig
 #: because a miss raises and a wrong match returns confident nonsense. Recorded 2026-09-27 from
 #: the fixtures in ``tests/fixtures/trendlyne/``; extend with :func:`register_signature` after
 #: checking a real page.
-SIGNATURES: Dict[str, TableSignature] = {
+SIGNATURES: dict[str, TableSignature] = {
     "bonus": _sig(
         "bonus",
         ("Bonus Ratio", "Bonus Ratio (Record Date)"),
@@ -299,7 +298,7 @@ def register_signature(
     if isinstance(signature, TableSignature):
         entry = signature
     else:
-        groups: List[Tuple[str, ...]] = []
+        groups: list[tuple[str, ...]] = []
         for group in required:
             groups.append(tuple(group) if isinstance(group, (tuple, list)) else (group,))
         if not groups:
@@ -354,7 +353,7 @@ register_signature(
 )
 
 
-def known_signatures() -> Tuple[str, ...]:
+def known_signatures() -> tuple[str, ...]:
     """Names accepted by ``signature=``, in match-priority order."""
     return tuple(SIGNATURES)
 
@@ -364,7 +363,7 @@ def _matches(headers: Sequence[str], signature: TableSignature) -> bool:
     return all(any(alias in present for alias in group) for group in signature.required)
 
 
-def classify_table(headers: Sequence[str]) -> Optional[str]:
+def classify_table(headers: Sequence[str]) -> str | None:
     """Return the name of the signature this header row matches, or ``None``.
 
     Args:
@@ -381,12 +380,12 @@ def classify_table(headers: Sequence[str]) -> Optional[str]:
     return None
 
 
-def _outermost_tables(soup: BeautifulSoup) -> List[Tag]:
+def _outermost_tables(soup: BeautifulSoup) -> list[Tag]:
     """Top-level ``<table>`` elements in document order, skipping nested ones (trap 3)."""
     return [t for t in soup.find_all("table") if t.find_parent("table") is None]
 
 
-def _header_row(table: Tag) -> List[str]:
+def _header_row(table: Tag) -> list[str]:
     """Cells of the table's first row, preferring ``<th>``.
 
     trendlyne's data tables use ``<th>`` for the header and ``<td>`` for data, but the sub-header
@@ -399,13 +398,13 @@ def _header_row(table: Tag) -> List[str]:
     return [c.get_text(" ", strip=True) for c in cells]
 
 
-def _flatten_columns(columns: Iterable[Any]) -> List[str]:
+def _flatten_columns(columns: Iterable[Any]) -> list[str]:
     """Flatten ``read_html``'s column labels to plain strings.
 
     A two-row header yields tuples (and ``None`` for a level the cell does not span); those
     become ``"Holding Jun 2026 | %"``. Blank levels are dropped rather than rendered as ``" | "``.
     """
-    flat: List[str] = []
+    flat: list[str] = []
     for column in columns:
         if isinstance(column, tuple):
             parts = [str(level) for level in column if level is not None and str(level).strip()]
@@ -448,11 +447,11 @@ def _coerce_numeric(frame: pd.DataFrame) -> pd.DataFrame:
 def _read_table_frame(
     table: Tag,
     *,
-    header: Union[int, List[int], None] = 0,
+    header: Union[int, list[int], None] = 0,
     coerce_numeric: bool = True,
     flatten_columns: bool = True,
-    index: Optional[int] = None,
-    matched: Optional[str] = None,
+    index: int | None = None,
+    matched: str | None = None,
     displayed_only: bool = True,
 ) -> pd.DataFrame:
     """One ``<table>`` element to a frame, through the rules this module never varies.
@@ -518,7 +517,7 @@ def _read_table_frame(
 
 
 def _stamp(
-    frame: pd.DataFrame, table: Tag, index: int, matched: Optional[str]
+    frame: pd.DataFrame, table: Tag, index: int, matched: str | None
 ) -> pd.DataFrame:
     """Write the four provenance attrs every frame in this module carries.
 
@@ -544,14 +543,14 @@ def _table_index(soup: BeautifulSoup, table: Tag) -> int:
 
 def find_tables(
     html: str,
-    signature: Optional[str] = None,
+    signature: str | None = None,
     *,
-    header: Union[int, List[int], None] = 0,
-    limit: Optional[int] = None,
+    header: Union[int, list[int], None] = 0,
+    limit: int | None = None,
     coerce_numeric: bool = True,
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     flatten_columns: bool = True,
-) -> List[pd.DataFrame]:
+) -> list[pd.DataFrame]:
     """Extract every table whose header row matches ``signature``.
 
     Args:
@@ -585,7 +584,7 @@ def find_tables(
         )
 
     soup = BeautifulSoup(html, "lxml")
-    frames: List[pd.DataFrame] = []
+    frames: list[pd.DataFrame] = []
     for index, table in enumerate(_outermost_tables(soup)):
         headers = _header_row(table)
         matched = classify_table(headers)
@@ -617,7 +616,7 @@ def find_tables(
     return frames
 
 
-def find_table_elements(html: str, signature: str) -> List[Tag]:
+def find_table_elements(html: str, signature: str) -> list[Tag]:
     """The outermost ``<table>`` **elements** whose header row matches ``signature``, in document
     order.
 
@@ -674,12 +673,12 @@ def _page_signature_report(soup: BeautifulSoup) -> str:
 
 def find_table(
     html: str,
-    signature: Optional[str] = None,
+    signature: str | None = None,
     *,
     index: int = 0,
-    header: Union[int, List[int], None] = 0,
+    header: Union[int, list[int], None] = 0,
     coerce_numeric: bool = True,
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     flatten_columns: bool = True,
 ) -> pd.DataFrame:
     """The ``index``-th table matching ``signature`` (the first one by default).
@@ -711,7 +710,7 @@ def find_table(
     return frames[index]
 
 
-def page_signatures(html: str) -> Dict[int, Optional[str]]:
+def page_signatures(html: str) -> dict[int, str | None]:
     """Map each outermost table's position to the signature it matches (``None`` if none).
 
     The first thing to call when a sibling module gets :class:`TrendlyneTableNotFoundError`: it
@@ -770,7 +769,7 @@ _BUY_SELL_BASES = ("standalone", "consolidated")
 #: on the page. An entry is ``None`` when that pane carries no such tile: a stat the page does not
 #: publish is absent, not zero. The aliases are written already normalised because the tile keys
 #: they are matched against come out of :func:`normalize_header` -- same convention as ``_sig``.
-_BUY_SELL_TILE_STATS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
+_BUY_SELL_TILE_STATS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("bfinance_trendlyne_strong_buy_zone_pct", ("strong buy zone",)),
     (
         "bfinance_trendlyne_days_below_current_pe_pct",
@@ -788,7 +787,7 @@ def _is_holder_table(headers: Sequence[str]) -> bool:
     return all(token in present for token in _HOLDER_HEADER_TOKENS)
 
 
-def _collapsed(text: Optional[str]) -> str:
+def _collapsed(text: str | None) -> str:
     """Whitespace-collapsed text of a node, which is the form every label here is compared in."""
     return _WHITESPACE_RE.sub(" ", str(text or "")).strip()
 
@@ -806,7 +805,7 @@ def _cell_text(value: Any) -> str:
     return _collapsed(value)
 
 
-def _section_category(table: Tag, soup: BeautifulSoup) -> Optional[str]:
+def _section_category(table: Tag, soup: BeautifulSoup) -> str | None:
     """The section a holder table sits in, read off the markup, or ``None`` when it has no name.
 
     The three holder tables of a share-holding page carry a **byte-identical** header row, so
@@ -858,7 +857,7 @@ def _summary_row_type(row: Tag) -> str:
     return _SUMMARY_ROW_CATEGORY
 
 
-def _summary_rows(table: Tag) -> List[Tuple[str, str]]:
+def _summary_rows(table: Tag) -> list[tuple[str, str]]:
     """``(label, row type)`` for every data row the summary grid renders, in page order.
 
     A ``<tr>`` no cell of which carries any text is **dropped**, not labelled. Both recorded pages
@@ -873,7 +872,7 @@ def _summary_rows(table: Tag) -> List[Tuple[str, str]]:
     normalises, abbreviates or infers it beyond collapsing whitespace.
     """
     body = table.find("tbody") or table
-    rows: List[Tuple[str, str]] = []
+    rows: list[tuple[str, str]] = []
     for row in body.find_all("tr", recursive=False):
         cells = row.find_all("td", recursive=False)
         if not any(_collapsed(cell.get_text(" ", strip=True)) for cell in cells):
@@ -885,8 +884,8 @@ def _summary_rows(table: Tag) -> List[Tuple[str, str]]:
 
 def _index_summary(
     frame: pd.DataFrame,
-    index: Optional[int],
-    rows: Sequence[Tuple[str, str]],
+    index: int | None,
+    rows: Sequence[tuple[str, str]],
 ) -> pd.DataFrame:
     """The summary grid's label column into the index, plus a column marking each row's level.
 
@@ -958,8 +957,8 @@ class ShareHoldingTables:
     """
 
     summary: pd.DataFrame
-    holders: Tuple[pd.DataFrame, ...]
-    categories: Tuple[Optional[str], ...]
+    holders: tuple[pd.DataFrame, ...]
+    categories: tuple[str | None, ...]
 
 
 def share_holding_tables(html: str) -> ShareHoldingTables:
@@ -1031,8 +1030,8 @@ def share_holding_tables(html: str) -> ShareHoldingTables:
     summary = _index_summary(summary, summary_index, _summary_rows(summary_tag))
     _stamp(summary, summary_tag, summary_index, "shareholding_summary")
 
-    holders: List[pd.DataFrame] = []
-    categories: List[Optional[str]] = []
+    holders: list[pd.DataFrame] = []
+    categories: list[str | None] = []
     for tag in holder_tags:
         index = _table_index(soup, tag)
         frame = _read_table_frame(tag, header=[0, 1], index=index)
@@ -1072,7 +1071,7 @@ def _tile_value(node: Tag) -> str:
     past rather than parsed back out of the number -- taking the first token of a string that mixes
     the two would be a guess about which half is which.
     """
-    parts: List[str] = []
+    parts: list[str] = []
     for text in node.find_all(string=True):
         ancestor = text.parent
         while ancestor is not None and ancestor is not node:
@@ -1085,7 +1084,7 @@ def _tile_value(node: Tag) -> str:
     return _collapsed(" ".join(parts))
 
 
-def _tile_stats(pane: Tag) -> Dict[str, str]:
+def _tile_stats(pane: Tag) -> dict[str, str]:
     """Every ``div.stock-indicator-tile`` in one pane, as ``normalised label -> rendered text``.
 
     A tile's own label is its ``p.tile-msg`` when it has one and its ``p.tile-data`` otherwise.
@@ -1100,7 +1099,7 @@ def _tile_stats(pane: Tag) -> Dict[str, str]:
     derived from them in :func:`buy_sell_zone_tables` and published alongside, so nothing the
     vendor wrote is lost to a unit conversion.
     """
-    stats: Dict[str, str] = {}
+    stats: dict[str, str] = {}
     for tile in pane.select("div.stock-indicator-tile"):
         label_node = tile.select_one("p.tile-msg")
         if label_node is None:
@@ -1114,7 +1113,7 @@ def _tile_stats(pane: Tag) -> Dict[str, str]:
     return stats
 
 
-def _stat_number(rendered: Optional[str], attr_key: str, basis: str) -> Optional[float]:
+def _stat_number(rendered: str | None, attr_key: str, basis: str) -> float | None:
     """A tile's rendered figure as a number, or ``None`` when it is not one.
 
     ``"1.8%"`` is ``1.8`` *percent*, which is what ``_pct`` in the attr name says; ``"1,234"`` is
@@ -1154,10 +1153,10 @@ class BuySellZoneTable:
 
     frame: pd.DataFrame
     basis: str
-    attrs: Dict[str, Any]
+    attrs: dict[str, Any]
 
 
-def buy_sell_zone_tables(html: str) -> Dict[str, BuySellZoneTable]:
+def buy_sell_zone_tables(html: str) -> dict[str, BuySellZoneTable]:
     """The buy-sell-zone page's two PE-band grids, keyed by their ``div.tab-pane`` id.
 
     Positional because it has to be. Measured 2026-10-10, the standalone and consolidated tables
@@ -1197,7 +1196,7 @@ def buy_sell_zone_tables(html: str) -> Dict[str, BuySellZoneTable]:
             to distinguish "absent" from "not looked for".
     """
     soup = BeautifulSoup(html, "lxml")
-    results: Dict[str, BuySellZoneTable] = {}
+    results: dict[str, BuySellZoneTable] = {}
 
     for basis in _BUY_SELL_BASES:
         pane = _tab_pane(soup, basis)
@@ -1276,13 +1275,13 @@ def monthly_mf_holding_table(html: str) -> pd.DataFrame:
     return _stamp(frame, table, index, "monthly_mf_holding")
 
 
-def find_ohlc_tokens(html: str) -> List[str]:
+def find_ohlc_tokens(html: str) -> list[str]:
     """Every distinct per-symbol OHLC token in a stock page, in order of appearance.
 
     Deduplicated because the live page repeats the same ``data-eodurl`` six times. Returns an
     empty list when the page carries no token — check the length before assuming one symbol.
     """
-    seen: Dict[str, None] = {}
+    seen: dict[str, None] = {}
     for token in OHLC_TOKEN_RE.findall(html or ""):
         seen.setdefault(token, None)
     return list(seen)

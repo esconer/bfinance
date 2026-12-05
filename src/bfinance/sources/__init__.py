@@ -133,8 +133,8 @@ from .errors import (
 )
 from .health import HealthLedger, SourceHealth, default_ledger
 from .model import (
-    ATTEMPTS_ATTR,
     ATTEMPT_OUTCOMES,
+    ATTEMPTS_ATTR,
     BASIS_AXIS,
     CALLED_OUTCOMES,
     FAILED,

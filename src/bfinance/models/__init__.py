@@ -2,15 +2,15 @@
 Data models for bfinance.
 """
 
-from .statements import FinancialStatement
 from .company import (
-    TopRatios,
     AnalysisInsights,
+    CompanyProfile,
     Concall,
     PeerStock,
-    CompanyProfile,
+    TopRatios,
 )
-from .options import OptionContract, OptionChain
+from .options import OptionChain, OptionContract
+from .statements import FinancialStatement
 
 __all__ = [
     "FinancialStatement",

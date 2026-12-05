@@ -73,7 +73,7 @@ import threading
 import time
 import types
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Mapping
 
 import httpx
 
@@ -252,7 +252,7 @@ async def _throttle_pacing(min_request_interval_ms: float) -> None:
     await pace_host_async(BASE_URL, min_request_interval_ms)
 
 
-def _headers() -> Dict[str, str]:
+def _headers() -> dict[str, str]:
     """Browser headers, rotating the UA so one client does not look like one client."""
     return {
         "User-Agent": random.choice(USER_AGENTS),
@@ -262,7 +262,7 @@ def _headers() -> Dict[str, str]:
     }
 
 
-def _retry_after_seconds(response: Optional[httpx.Response]) -> Optional[float]:
+def _retry_after_seconds(response: httpx.Response | None) -> float | None:
     """``Retry-After`` in seconds, capped, or ``None`` when absent or unparseable."""
     raw = response.headers.get("Retry-After") if response is not None else None
     if raw is None:
@@ -292,11 +292,11 @@ def datetime_now_utc():
 async def _get(
     url: str,
     *,
-    client: Optional[httpx.AsyncClient] = None,
+    client: httpx.AsyncClient | None = None,
     timeout: float = 30.0,
     max_retries: int = 3,
     min_request_interval_ms: float = MIN_REQUEST_INTERVAL_MS,
-    referer: Optional[str] = None,
+    referer: str | None = None,
     accept_json: bool = False,
 ) -> httpx.Response:
     """One GET with pacing and retries. The single place this module opens a socket.
@@ -326,7 +326,7 @@ async def _get(
     if referer:
         headers["Referer"] = referer
     saw_429 = False
-    last_error: Optional[str] = None
+    last_error: str | None = None
     for attempt in range(max_retries):
         await _throttle_pacing(min_request_interval_ms)
         try:
@@ -412,11 +412,11 @@ async def _get(
 # ------------------------------------------------------------------ resolution
 
 
-_INDEX_CACHE: Dict[str, Any] = {"loaded_at": 0.0, "pages": {}}
+_INDEX_CACHE: dict[str, Any] = {"loaded_at": 0.0, "pages": {}}
 _INDEX_LOCK = threading.Lock()
 
 
-def parse_fundamentals_sitemap(xml: str) -> Dict[str, FundamentalsPage]:
+def parse_fundamentals_sitemap(xml: str) -> dict[str, FundamentalsPage]:
     """The symbol index from the fundamentals sitemap, keyed on the vendor's symbol segment.
 
     Exact match on that segment, upper-cased. Two measured properties shape this:
@@ -428,8 +428,8 @@ def parse_fundamentals_sitemap(xml: str) -> Dict[str, FundamentalsPage]:
       Nothing here coerces a segment; an unrecognised key is simply absent, and
       :meth:`FundamentalsPage` is only ever built from what the vendor wrote.
     """
-    pages: Dict[str, FundamentalsPage] = {}
-    duplicates: List[str] = []
+    pages: dict[str, FundamentalsPage] = {}
+    duplicates: list[str] = []
     for stock_id, symbol, slug in _SITEMAP_LOC_RE.findall(xml or ""):
         key = symbol.strip().upper()
         if not key or not stock_id.isdigit():
@@ -450,7 +450,7 @@ def parse_fundamentals_sitemap(xml: str) -> Dict[str, FundamentalsPage]:
 
 async def fundamentals_index(
     *,
-    client: Optional[httpx.AsyncClient] = None,
+    client: httpx.AsyncClient | None = None,
     ttl_hours: float = 24.0,
     timeout: float = 30.0,
     min_request_interval_ms: float = MIN_REQUEST_INTERVAL_MS,
@@ -529,7 +529,7 @@ def extract_json_token(shell_html: str, *, symbol: str = "") -> str:
     return token_match.group(2)
 
 
-def _envelope_status(payload: Any) -> Optional[str]:
+def _envelope_status(payload: Any) -> str | None:
     """``head.status`` off the envelope, or ``None`` when the payload is not that shape.
 
     The vendor answers **HTTP 200** for a rejected token, so this -- not the status code -- is
@@ -548,8 +548,8 @@ def _envelope_status(payload: Any) -> Optional[str]:
 async def fetch_fundamentals_json(
     symbol: str,
     *,
-    client: Optional[httpx.AsyncClient] = None,
-    index: Optional[Mapping[str, FundamentalsPage]] = None,
+    client: httpx.AsyncClient | None = None,
+    index: Mapping[str, FundamentalsPage] | None = None,
     timeout: float = 60.0,
     max_retries: int = 3,
     min_request_interval_ms: float = MIN_REQUEST_INTERVAL_MS,

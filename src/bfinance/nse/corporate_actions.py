@@ -196,7 +196,7 @@ import math
 import os
 import random
 import re
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Union
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -228,7 +228,7 @@ API_PATH = "/api/corporates-corporateActions"
 #: NSE segment keys that answer with the row-array shape. ``debt`` does not: it answers
 #: ``{"data": [], "msg": "no data found"}`` and is therefore rejected up front rather than
 #: producing a confusing error later.
-INDICES: Tuple[str, ...] = ("equities", "sme", "mf")
+INDICES: tuple[str, ...] = ("equities", "sme", "mf")
 
 #: Upstream date format. The absent-date sentinel is the string ``"-"`` (not null, not empty).
 DATE_FORMAT = "%d-%b-%Y"
@@ -238,13 +238,13 @@ ABSENT = "-"
 #: ``SplitRatio`` are separate because a single subject can be both a dividend and a split, and one
 #: column cannot hold a rupee amount and a ratio at once. The rest is the raw upstream row, carried
 #: so a consumer can see exactly what a value was derived from.
-COLUMNS: Tuple[str, ...] = (
+COLUMNS: tuple[str, ...] = (
     "Symbol", "Action", "Value", "SplitRatio", "Basis", "Components", "Subject",
     "RecordDate", "FaceValue", "Series", "Company", "ISIN",
 )
 
 #: The yfinance-shaped action columns this module fills.
-ACTION_COLUMNS: Tuple[str, ...] = ("Dividends", "Stock Splits")
+ACTION_COLUMNS: tuple[str, ...] = ("Dividends", "Stock Splits")
 
 #: ``Action`` values. The first three carry a ``Value``; :data:`OTHER_ACTION` never does.
 DIVIDEND = "dividend"
@@ -400,7 +400,7 @@ _AMOUNT_RE = re.compile(r"(?:rs\.?|re\.?)\s*([\d,]+(?:\.\d+)?)", re.IGNORECASE)
 # Counts measured on the 43,788-row pull (case-insensitive substring over every subject):
 # ``demerger``/``de-merger`` 124, ``scheme`` 142, ``amalgam`` 6, ``composit`` 5; 256 rows in total
 # across 203 symbols. All five proposed keywords do occur, but they are not equal, and one is a trap.
-STRUCTURAL_ACTION_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
+STRUCTURAL_ACTION_PATTERNS: tuple[tuple[str, re.Pattern], ...] = (
     # 124 rows, 100 distinct subjects: `Demerger`, `De-Merger`, `Capital Red./Demerger`,
     # `Scheme Of Arrangement In The Nature Of Demerger`, `Sch Of Arngment-Demerger`.
     ("demerger", re.compile(r"demerger|de-?merger", re.IGNORECASE)),
@@ -418,7 +418,7 @@ STRUCTURAL_ACTION_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
 #: The word ``composite`` must be qualifying to count, per the note above.
 _COMPOSITE_QUALIFIER_RE = re.compile(r"scheme|amalgam|arrang", re.IGNORECASE)
 #: Kinds a structural event can be labelled, in precedence order.
-STRUCTURAL_ACTION_KINDS: Tuple[str, ...] = tuple(name for name, _ in STRUCTURAL_ACTION_PATTERNS)
+STRUCTURAL_ACTION_KINDS: tuple[str, ...] = tuple(name for name, _ in STRUCTURAL_ACTION_PATTERNS)
 
 
 # ------------------------------------------------------------------ pure helpers
@@ -442,7 +442,7 @@ def validate_index(index: str) -> str:
     return clean
 
 
-def _fmt_day(value: Union[str, pd.Timestamp, None]) -> Optional[str]:
+def _fmt_day(value: Union[str, pd.Timestamp, None]) -> str | None:
     """Format a date as NSE's ``DD-MM-YYYY`` query format, or ``None`` to omit the parameter."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
@@ -453,7 +453,7 @@ def _fmt_day(value: Union[str, pd.Timestamp, None]) -> Optional[str]:
 
 
 def corporate_actions_url(
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     start: Union[str, pd.Timestamp, None] = None,
     end: Union[str, pd.Timestamp, None] = None,
     index: str = "equities",
@@ -476,7 +476,7 @@ def corporate_actions_url(
     return f"{BASE_URL}{API_PATH}?" + "&".join(parts)
 
 
-def _to_float(text: Optional[str]) -> Optional[float]:
+def _to_float(text: str | None) -> float | None:
     if text is None:
         return None
     cleaned = re.sub(r"^(?:rs|re|inr|₹)\.?\s*", "", str(text).strip(), flags=re.IGNORECASE)
@@ -489,7 +489,7 @@ def _to_float(text: Optional[str]) -> Optional[float]:
         return None
 
 
-def _ex_date(text: Optional[str]) -> Optional[pd.Timestamp]:
+def _ex_date(text: str | None) -> pd.Timestamp | None:
     """Parse NSE's ``DD-MMM-YYYY``, mapping the ``"-"`` sentinel to ``None``."""
     if text is None:
         return None
@@ -504,7 +504,7 @@ def _ex_date(text: Optional[str]) -> Optional[pd.Timestamp]:
     return None if pd.isna(parsed) else pd.Timestamp(parsed)
 
 
-def dividend_amounts(subject: str) -> List[str]:
+def dividend_amounts(subject: str) -> list[str]:
     """Every rupee amount in ``subject`` that the filing declares as a per-share cash dividend.
 
     One subject can declare several and a holder receives all of them, so this returns a **list**;
@@ -521,7 +521,7 @@ def dividend_amounts(subject: str) -> List[str]:
         return []
     if not _DIVIDEND_NOUN_RE.search(subject):
         return []
-    found: List[str] = []
+    found: list[str] = []
     for match in _DIVIDEND_AMOUNT_RE.finditer(subject):
         prefix = subject[: match.start()]
         if _RESTRUCTURING_LEADIN_RE.search(prefix) or _NON_DIVIDEND_LEADIN_RE.search(prefix):
@@ -543,7 +543,7 @@ def dividend_amounts(subject: str) -> List[str]:
     return found
 
 
-def parse_dividend_amount(subject: str, face_value: Optional[float]) -> Tuple[Optional[float], str]:
+def parse_dividend_amount(subject: str, face_value: float | None) -> tuple[float | None, str]:
     """Extract the cash dividend per share from a free-text ``subject``.
 
     Returns ``(amount, basis)``; ``amount`` is ``None`` when the subject declares no rupee
@@ -579,7 +579,7 @@ def parse_dividend_amount(subject: str, face_value: Optional[float]) -> Tuple[Op
     return None, ""
 
 
-def parse_bonus_ratio(subject: str) -> Optional[float]:
+def parse_bonus_ratio(subject: str) -> float | None:
     """``Bonus a:b`` -> ``(a + b) / b``, the yfinance split ratio for a bonus issue.
 
     ``Bonus 1:1`` -> 2.0, ``Bonus 3:1`` -> 4.0, ``Bonus 1:2`` -> 1.5, ``Bonus 4:1`` -> 5.0. All four
@@ -603,7 +603,7 @@ def parse_bonus_ratio(subject: str) -> Optional[float]:
     return round((a + b) / b, 6)
 
 
-def parse_subdivision_ratio(subject: str) -> Optional[float]:
+def parse_subdivision_ratio(subject: str) -> float | None:
     """``Face Value Split (Sub-Division) - From Rs X/- ... To Rs Y/-`` -> ``X / Y``.
 
     An Indian listed company effects a stock split by changing its face value, so the face-value
@@ -650,8 +650,8 @@ def parse_subdivision_ratio(subject: str) -> Optional[float]:
 
 
 def parse_action_subject(
-    subject: Optional[str], face_value: Optional[float] = None
-) -> Tuple[str, Optional[float], str]:
+    subject: str | None, face_value: float | None = None
+) -> tuple[str, float | None, str]:
     """Classify one ``subject`` into ``(Action, DividendAmount, Basis)``.
 
     ``Action`` is one of :data:`DIVIDEND`, :data:`BONUS`, :data:`SUBDIVISION`, :data:`OTHER_ACTION`.
@@ -688,7 +688,7 @@ def parse_action_subject(
     return OTHER_ACTION, None, ""
 
 
-def structural_action_kinds(subject: Optional[str]) -> Tuple[str, ...]:
+def structural_action_kinds(subject: str | None) -> tuple[str, ...]:
     """Which structural event(s) a ``subject`` declares, in :data:`STRUCTURAL_ACTION_KINDS` order.
 
     Returns an empty tuple for a subject that declares none. More than one is possible and both are
@@ -702,7 +702,7 @@ def structural_action_kinds(subject: Optional[str]) -> Tuple[str, ...]:
     text = (subject or "").strip()
     if not text or text == ABSENT:
         return ()
-    kinds: List[str] = []
+    kinds: list[str] = []
     for name, pattern in STRUCTURAL_ACTION_PATTERNS:
         if not pattern.search(text):
             continue
@@ -744,7 +744,7 @@ def structural_actions(events: pd.DataFrame) -> pd.DataFrame:
             {c: pd.Series(dtype=object) for c in columns},
             index=pd.DatetimeIndex([], name="Date"),
         )
-    records: List[Dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
     for stamp, symbol, subject in zip(
         events.index, events["Symbol"], events["Subject"]
     ):
@@ -770,7 +770,7 @@ def structural_actions(events: pd.DataFrame) -> pd.DataFrame:
     return frame.sort_index(kind="stable", na_position="last")[columns]
 
 
-def split_ratio(subject: Optional[str]) -> Tuple[Optional[float], str]:
+def split_ratio(subject: str | None) -> tuple[float | None, str]:
     """Total price-affecting split ratio for one ``subject``.
 
     Returns ``(ratio, components)``; ``ratio`` is ``None`` when the subject declares no split. A
@@ -783,7 +783,7 @@ def split_ratio(subject: Optional[str]) -> Tuple[Optional[float], str]:
     if not text or text == ABSENT or "per unit" in text.lower():
         return None, ""
     total = 1.0
-    parts: List[str] = []
+    parts: list[str] = []
     bonus = parse_bonus_ratio(text)
     if bonus is not None:
         total *= bonus
@@ -797,7 +797,7 @@ def split_ratio(subject: Optional[str]) -> Tuple[Optional[float], str]:
     return round(total, 6), "+".join(parts)
 
 
-def _rows_from_payload(payload: Any, url: str = "") -> List[Dict[str, Any]]:
+def _rows_from_payload(payload: Any, url: str = "") -> list[dict[str, Any]]:
     """Normalise the two response shapes into a list of row dicts.
 
     ``[]`` is the empty feed and ``{"data": [], "msg": "no data found"}`` is the same thing said in
@@ -826,7 +826,7 @@ def _rows_from_payload(payload: Any, url: str = "") -> List[Dict[str, Any]]:
 def parse_corporate_actions(
     payload: Any,
     *,
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     url: str = "",
 ) -> pd.DataFrame:
     """Turn a raw payload into the parsed actions frame. Pure — no network, no clock.
@@ -842,7 +842,7 @@ def parse_corporate_actions(
     construction — invisible to the arithmetic, visible to the reader.
     """
     rows = _rows_from_payload(payload, url=url)
-    records: List[Dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
     undated = 0
     for row in rows:
         raw_subject = row.get("subject")
@@ -906,7 +906,7 @@ def parse_corporate_actions(
     # feed can justify, so it has to be countable without being counted as a factor -- see
     # structural_actions() for why no entitlement ratio is invented for it.
     structural_rows = 0
-    structural_dates: List[str] = []
+    structural_dates: list[str] = []
     if not frame.empty:
         for dt_idx, subject in zip(frame.index, frame["Subject"]):
             if structural_action_kinds(subject):
@@ -924,7 +924,7 @@ def parse_corporate_actions(
 def actions_frame(
     events: pd.DataFrame,
     *,
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     url: str = "",
 ) -> pd.DataFrame:
     """Collapse parsed events into the yfinance ``actions`` shape.
@@ -941,7 +941,7 @@ def actions_frame(
     would double-discount. See the module docstring for the measured RELIANCE and SHRIRAMFIN cases.
     """
     index = pd.DatetimeIndex([], name="Date", tz=IST)
-    records: Dict[pd.Timestamp, Dict[str, float]] = {}
+    records: dict[pd.Timestamp, dict[str, float]] = {}
     if events is not None and not events.empty:
         usable = events[events.index.notna()]
         for stamp, action, value, ratio in zip(
@@ -996,7 +996,7 @@ def actions_frame(
     return frame
 
 
-def empty_actions_frame(symbol: Optional[str] = None, url: str = "") -> pd.DataFrame:
+def empty_actions_frame(symbol: str | None = None, url: str = "") -> pd.DataFrame:
     """The honest shape of "the feed has nothing for this symbol": zero rows, real columns.
 
     Never a synthesised row, and still stamped with provenance so a consumer can tell "NSE has no
@@ -1015,7 +1015,7 @@ def empty_actions_frame(symbol: Optional[str] = None, url: str = "") -> pd.DataF
 # already holds the frame pays nothing to read it again.
 
 
-def isin_from_actions(frame: pd.DataFrame) -> Optional[str]:
+def isin_from_actions(frame: pd.DataFrame) -> str | None:
     """The ISIN carried by an already-parsed corporate-actions frame, or ``None``.
 
     The feed publishes ``isin`` on **every** row and :func:`parse_corporate_actions` carries it into
@@ -1113,7 +1113,7 @@ def unexplained_price_jumps(
     # reduced to a bare calendar date before they are compared. Comparing them as-is would never
     # match, and every real event would be reported as unexplained -- the exact false alarm this
     # function exists to prevent.
-    explained: Dict[Any, str] = {}
+    explained: dict[Any, str] = {}
     if actions is not None and not actions.empty and actions.index.notna().any():
         frame = actions[actions.index.notna()]
         # itertuples hands back plain tuples rather than a Series per row, so the two columns are
@@ -1164,7 +1164,7 @@ class CorporateActionsClient:
         self,
         timeout: float = 30.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = 300.0,
         prime_cookie_on_block: bool = True,
     ) -> None:
@@ -1179,7 +1179,7 @@ class CorporateActionsClient:
         #: path actually ran rather than assuming it was needed.
         self.primed_cookie = False
 
-    def _headers(self, ajax: bool = True) -> Dict[str, str]:
+    def _headers(self, ajax: bool = True) -> dict[str, str]:
         headers = {
             "User-Agent": random.choice(USER_AGENTS),
             "Accept": "application/json, text/plain, */*" if ajax else "text/html,*/*;q=0.8",
@@ -1226,7 +1226,7 @@ class CorporateActionsClient:
         is primed **once** and the request retried. That single retry is the whole
         ``jugaad-data`` pattern, and it is bounded — a second block raises rather than looping.
         """
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
         blocked_retry_used = False
 
         for attempt in range(self.max_retries + 1):
@@ -1288,11 +1288,11 @@ class CorporateActionsClient:
 
     async def _fetch(
         self,
-        symbol: Optional[str],
-        start: Optional[Union[str, pd.Timestamp]],
-        end: Optional[Union[str, pd.Timestamp]],
+        symbol: str | None,
+        start: Union[str, pd.Timestamp] | None,
+        end: Union[str, pd.Timestamp] | None,
         index: str,
-    ) -> Tuple[pd.DataFrame, str]:
+    ) -> tuple[pd.DataFrame, str]:
         clean_index = validate_index(index)
         clean_symbol = validate_nse_symbol(symbol) if symbol is not None else None
         # Always send a range. Omitting it silently caps a per-symbol query at 20 rows (measured),
@@ -1313,7 +1313,7 @@ class CorporateActionsClient:
 
     async def corporate_actions_async(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         start: Union[str, pd.Timestamp, None] = None,
         end: Union[str, pd.Timestamp, None] = None,
         index: str = "equities",
@@ -1344,7 +1344,7 @@ class CorporateActionsClient:
 
     def corporate_actions(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         start: Union[str, pd.Timestamp, None] = None,
         end: Union[str, pd.Timestamp, None] = None,
         index: str = "equities",
@@ -1378,7 +1378,7 @@ class CorporateActionsClient:
         return run_async(self.actions_async(symbol, start, end, index))
 
 
-_DEFAULT_CLIENT: Optional[CorporateActionsClient] = None
+_DEFAULT_CLIENT: CorporateActionsClient | None = None
 
 
 def _default_client() -> CorporateActionsClient:
@@ -1392,7 +1392,7 @@ def _default_client() -> CorporateActionsClient:
 
 
 def corporate_actions(
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     start: Union[str, pd.Timestamp, None] = None,
     end: Union[str, pd.Timestamp, None] = None,
     index: str = "equities",
@@ -1406,7 +1406,7 @@ def corporate_actions(
 
 
 async def corporate_actions_async(
-    symbol: Optional[str] = None,
+    symbol: str | None = None,
     start: Union[str, pd.Timestamp, None] = None,
     end: Union[str, pd.Timestamp, None] = None,
     index: str = "equities",

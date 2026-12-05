@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Sequence, Tuple
+from typing import Any, Sequence
 
 __all__ = ["SourceHealth", "HealthLedger", "default_ledger", "HEALTH_ATTR"]
 
@@ -71,9 +71,9 @@ class SourceHealth:
     successes: int = 0
     failures: int = 0
     consecutive_failures: int = 0
-    last_error: Optional[str] = None
-    last_success: Optional[float] = None
-    observed_ms: Optional[float] = None
+    last_error: str | None = None
+    last_success: float | None = None
+    observed_ms: float | None = None
     calls: int = 0
 
     @property
@@ -81,7 +81,7 @@ class SourceHealth:
         """Whether the last call this source was asked for succeeded."""
         return self.consecutive_failures == 0
 
-    def as_dict(self) -> Dict[str, Any]:
+    def as_dict(self) -> dict[str, Any]:
         """A JSON-safe summary, for a status endpoint or a log line."""
         return {
             "calls": self.calls,
@@ -109,20 +109,20 @@ class HealthLedger:
     argument, and choosing "stateless" should not mean editing five call sites.
     """
 
-    def __init__(self, sources: Optional[Sequence[str]] = None) -> None:
+    def __init__(self, sources: Sequence[str] | None = None) -> None:
         """Args:
         sources: Names to pre-register at zero, so a report lists a source that has not been
             called yet instead of omitting it. Omitting an uncalled source is how a
             single-source capability reads as "no sources" and hides the very thing the caller
             came to find out.
         """
-        self._health: Dict[str, SourceHealth] = {}
+        self._health: dict[str, SourceHealth] = {}
         for name in sources or ():
             self._health[name] = SourceHealth()
 
     # -- recording -------------------------------------------------------- #
 
-    def record_success(self, source: str, observed_ms: Optional[float] = None) -> SourceHealth:
+    def record_success(self, source: str, observed_ms: float | None = None) -> SourceHealth:
         """Record a served call, clearing the consecutive-failure counter.
 
         ``observed_ms`` is passed in rather than measured here, so a test can pin it and so a
@@ -139,7 +139,7 @@ class HealthLedger:
         return health
 
     def record_failure(
-        self, source: str, error: str, observed_ms: Optional[float] = None
+        self, source: str, error: str, observed_ms: float | None = None
     ) -> SourceHealth:
         """Record a call that was asked and did not answer.
 
@@ -165,11 +165,11 @@ class HealthLedger:
         """
         return self._health.setdefault(source, SourceHealth())
 
-    def snapshot(self) -> Dict[str, Dict[str, Any]]:
+    def snapshot(self) -> dict[str, dict[str, Any]]:
         """Every source's counters as plain dicts, JSON-safe."""
         return {name: health.as_dict() for name, health in sorted(self._health.items())}
 
-    def reset(self, source: Optional[str] = None) -> None:
+    def reset(self, source: str | None = None) -> None:
         """Forget one source's history, or all of it.
 
         A first-class operation because a ledger that can only be cleared by restarting the
@@ -184,7 +184,7 @@ class HealthLedger:
 
     # -- ordering --------------------------------------------------------- #
 
-    def order(self, specs: Sequence[Any]) -> Tuple[Any, ...]:
+    def order(self, specs: Sequence[Any]) -> tuple[Any, ...]:
         """The specs in the order they should be tried.
 
         Sorted by :attr:`SourceHealth.consecutive_failures`, ascending, with the **incoming
@@ -241,7 +241,7 @@ class HealthLedger:
 #: Memoised process-wide ledger. Deliberately *not* created at import: constructing it is cheap
 #: but the point being made is that a module-level mutable is a thing a reader has to reason
 #: about, so it is behind a factory and the factory is trivial.
-_DEFAULT: Optional[HealthLedger] = None
+_DEFAULT: HealthLedger | None = None
 
 
 def default_ledger() -> HealthLedger:

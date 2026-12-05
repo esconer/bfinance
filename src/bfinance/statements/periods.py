@@ -41,7 +41,7 @@ statement to resolve, and this module raises rather than guessing — see
 from __future__ import annotations
 
 import re
-from typing import Iterable, List, Tuple
+from typing import Iterable
 
 from .errors import PeriodLabelError
 
@@ -61,7 +61,7 @@ __all__ = [
 TTM = "TTM"
 
 #: The twelve month abbreviations every one of these vendors prints, in calendar order.
-MONTHS: Tuple[str, ...] = (
+MONTHS: tuple[str, ...] = (
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 )
@@ -165,7 +165,7 @@ def is_canonical_period(label: str) -> bool:
     return isinstance(label, str) and (label == TTM or CANONICAL_RE.match(label) is not None)
 
 
-def period_sort_key(period: str) -> Tuple[int, int, int]:
+def period_sort_key(period: str) -> tuple[int, int, int]:
     """Sort key placing ``TTM`` first, then calendar periods ascending by (year, month).
 
     ``TTM`` first because it is the most recent window any of these statements carries: both
@@ -184,7 +184,7 @@ def period_sort_key(period: str) -> Tuple[int, int, int]:
     return (1, int(match.group(2)), _MONTH_INDEX[match.group(1)])
 
 
-def order_periods(periods: Iterable[str]) -> Tuple[str, ...]:
+def order_periods(periods: Iterable[str]) -> tuple[str, ...]:
     """Canonicalise, de-duplicate and sort a period list.
 
     Args:
@@ -201,7 +201,7 @@ def order_periods(periods: Iterable[str]) -> Tuple[str, ...]:
             module will not resolve by picking one.
     """
     canonical = [canonical_period(label) for label in periods]
-    seen: List[str] = []
+    seen: list[str] = []
     for raw, period in zip(periods, canonical, strict=True):
         if period in seen:
             raise PeriodLabelError(

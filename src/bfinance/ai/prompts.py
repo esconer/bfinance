@@ -2,8 +2,8 @@
 Institutional LLM Prompt Templates for Financial Analysis and Decision-Making.
 """
 
-from bfinance.models.company import CompanyProfile
 from bfinance.ai.context import AIContextBuilder
+from bfinance.models.company import CompanyProfile
 
 
 class AIPromptFactory:

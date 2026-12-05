@@ -54,9 +54,15 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from typing import Any, Callable, Dict, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from .errors import StatementCapabilityError, StatementError, StatementSourceError
+from .fundamentals_provider import (
+    HTML_PAYLOAD,
+    JSON_PAYLOAD,
+    parse_financials_html,
+    parse_fundamental_results,
+)
 from .model import Basis, Frequency, StatementKind, StatementRequest, StatementResult
 from .registry import (
     CAPABILITIES,
@@ -65,12 +71,6 @@ from .registry import (
     capability_report,
     providers_for,
     unavailable_reason,
-)
-from .fundamentals_provider import (
-    HTML_PAYLOAD,
-    JSON_PAYLOAD,
-    parse_financials_html,
-    parse_fundamental_results,
 )
 from .screener_provider import PAYLOAD as SCREENER_PAYLOAD
 from .screener_provider import parse_company_page
@@ -96,7 +96,7 @@ __all__ = [
 Fetch = Callable[[ProviderSpec], Any]
 
 #: payload discriminator -> the function that reads it.
-PAYLOAD_PARSE: Dict[str, Callable[[Any, StatementRequest, Dict[str, Any]], StatementResult]] = {
+PAYLOAD_PARSE: dict[str, Callable[[Any, StatementRequest, dict[str, Any]], StatementResult]] = {
     SCREENER_PAYLOAD: lambda payload, request, opts: parse_company_page(
         payload, request, spec_name=opts.get("screener_table")
     ),
@@ -156,7 +156,7 @@ def parse_payload(
     spec: ProviderSpec,
     payload: Any,
     request: StatementRequest,
-    options: Optional[Mapping[str, Any]] = None,
+    options: Mapping[str, Any] | None = None,
 ) -> StatementResult:
     """Read one provider's raw payload into a result, applying any spec override."""
     opts = dict(options or {})
@@ -173,8 +173,8 @@ def resolve(
     request: StatementRequest,
     fetch: Fetch,
     *,
-    only: Optional[Sequence[str]] = None,
-    options: Optional[Mapping[str, Any]] = None,
+    only: Sequence[str] | None = None,
+    options: Mapping[str, Any] | None = None,
 ) -> StatementResult:
     """Resolve one statement, trying each registered provider in order and falling through.
 
@@ -232,7 +232,7 @@ def resolve(
             f"{[spec.name for spec in all_specs]}. \n{capability_error_message(request)}"
         )
 
-    skip_reasons: Dict[str, str] = {}
+    skip_reasons: dict[str, str] = {}
     attempted: list = []
     order = tuple(spec.name for spec in specs)
     for spec in specs:
@@ -297,11 +297,11 @@ def _finish(
 def resolve_from_payloads(
     request: StatementRequest,
     *,
-    screener_html: Optional[str] = None,
-    trendlyne_html: Optional[str] = None,
-    trendlyne_json: Optional[Any] = None,
-    only: Optional[Sequence[str]] = None,
-    options: Optional[Mapping[str, Any]] = None,
+    screener_html: str | None = None,
+    trendlyne_html: str | None = None,
+    trendlyne_json: Any | None = None,
+    only: Sequence[str] | None = None,
+    options: Mapping[str, Any] | None = None,
 ) -> StatementResult:
     """Run :func:`resolve` against payloads the caller already has. No socket is opened.
 
@@ -318,7 +318,7 @@ def resolve_from_payloads(
         only: Restrict to these provider names. See :func:`resolve`.
         options: Per-provider parser options. See :func:`resolve`.
     """
-    available: Dict[str, Any] = {
+    available: dict[str, Any] = {
         SCREENER_PAYLOAD: screener_html,
         HTML_PAYLOAD: trendlyne_html,
         JSON_PAYLOAD: trendlyne_json,

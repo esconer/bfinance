@@ -12,13 +12,13 @@ keys these screens touch:
 - None stays None; missing thresholds fail (0.0 in filters).
 """
 
-from typing import Any, Callable, Dict, List, Optional
 import logging
+from typing import Any, Callable
+
 import pandas as pd
 
 from bfinance.ticker import Ticker
 from bfinance.utils.symbols import normalize_symbol
-
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,7 @@ _SCREEN_OUT_COLS = [
 ]
 
 # Lake market_screener_latest.parquet column aliases (named constants for AST probe hygiene)
-_LAKE_COL_CANDIDATES: Dict[str, tuple[str, ...]] = {
+_LAKE_COL_CANDIDATES: dict[str, tuple[str, ...]] = {
     "Symbol": ("Symbol", "symbol"),
     "Name": ("CompanyName", "Name", "company_name"),
     "Price": ("Close", "Price", "CMP", "LastPrice"),
@@ -52,7 +52,7 @@ _LAKE_DIVYIELD_OMITTED = "DivYield column absent in Lake screener snapshot"
 _LAKE_CAGR_CAVEAT = "10Y CAGR columns absent in Lake screener snapshot; filtered on point-in-time ROCE/ROE/MarketCap only"
 
 
-def _pick_lake_col(df: pd.DataFrame, key: str) -> Optional[str]:
+def _pick_lake_col(df: pd.DataFrame, key: str) -> str | None:
     lookup = {str(c).lower(): str(c) for c in df.columns}
     for cand in _LAKE_COL_CANDIDATES.get(key, ()):
         hit = lookup.get(cand.lower())
@@ -61,7 +61,7 @@ def _pick_lake_col(df: pd.DataFrame, key: str) -> Optional[str]:
     return None
 
 
-def _security_master_name_map(lake: Optional[Any] = None) -> Dict[str, str]:
+def _security_master_name_map(lake: Any | None = None) -> dict[str, str]:
     """Symbol -> CompanyName crosswalk from security_master_unified.parquet.
 
     Lazy and fully guarded: no lake import at module import time, and a missing
@@ -87,7 +87,7 @@ def _security_master_name_map(lake: Optional[Any] = None) -> Dict[str, str]:
         )
         if sym_col is None or name_col is None:
             return {}
-        mapping: Dict[str, str] = {}
+        mapping: dict[str, str] = {}
         for sym, name in zip(master[sym_col], master[name_col]):
             key = normalize_symbol(str(sym)) if sym is not None and pd.notna(sym) else ""
             if key and name is not None and pd.notna(name) and str(name).strip():
@@ -98,7 +98,7 @@ def _security_master_name_map(lake: Optional[Any] = None) -> Dict[str, str]:
         return {}
 
 
-def _normalize_lake_screener(df: pd.DataFrame, *, lake: Optional[Any] = None) -> pd.DataFrame:
+def _normalize_lake_screener(df: pd.DataFrame, *, lake: Any | None = None) -> pd.DataFrame:
     out = pd.DataFrame(index=df.index)
     for out_col in _SCREEN_OUT_COLS:
         src = _pick_lake_col(df, out_col)
@@ -131,7 +131,7 @@ def _normalize_lake_screener(df: pd.DataFrame, *, lake: Optional[Any] = None) ->
     return out
 
 
-def _parse_pct(value: Any) -> Optional[float]:
+def _parse_pct(value: Any) -> float | None:
     """Parse '12.5%'/'12.5' to float; None when missing/unparseable."""
     if value is None:
         return None
@@ -144,7 +144,7 @@ def _parse_pct(value: Any) -> Optional[float]:
         return None
 
 
-def _cagr_value(cagrs: Any, titles: List[str], periods: List[str]) -> Optional[float]:
+def _cagr_value(cagrs: Any, titles: list[str], periods: list[str]) -> float | None:
     """First matching CAGR % from info['cagrs']; None if absent."""
     if not isinstance(cagrs, dict):
         return None
@@ -185,9 +185,9 @@ class Screen:
         description: str,
         filter_fn: Callable[[Ticker], bool],
         *,
-        lake_filter_fn: Optional[Callable[[pd.DataFrame], pd.Series]] = None,
-        lake_required: Optional[tuple[str, str]] = None,
-        lake_caveat: Optional[tuple[tuple[str, ...], str]] = None,
+        lake_filter_fn: Callable[[pd.DataFrame], pd.Series] | None = None,
+        lake_required: tuple[str, str] | None = None,
+        lake_caveat: tuple[tuple[str, ...], str] | None = None,
     ):
         self.name = name
         self.description = description
@@ -202,16 +202,16 @@ class Screen:
 
     def __call__(
         self,
-        universe: Optional[List[str]] = None,
-        max_stocks: Optional[int] = None,
+        universe: list[str] | None = None,
+        max_stocks: int | None = None,
         show_progress: bool = False,
     ) -> pd.DataFrame:
         """Allow calling Screen instance directly: screen(...) as an alias to screen.run(...)."""
         return self.run(universe=universe, max_stocks=max_stocks, show_progress=show_progress)
 
     def _try_run_lake(
-        self, universe: Optional[List[str]], max_stocks: Optional[int]
-    ) -> Optional[pd.DataFrame]:
+        self, universe: list[str] | None, max_stocks: int | None
+    ) -> pd.DataFrame | None:
         if self.lake_filter_fn is None:
             return None
         from bfinance.config import get_config
@@ -262,8 +262,8 @@ class Screen:
 
     def run(
         self,
-        universe: Optional[List[str]] = None,
-        max_stocks: Optional[int] = None,
+        universe: list[str] | None = None,
+        max_stocks: int | None = None,
         show_progress: bool = False,
     ) -> pd.DataFrame:
         """
@@ -285,6 +285,7 @@ class Screen:
         symbols = universe or DEFAULT_UNIVERSE
 
         import inspect
+
         from bfinance.cache.sqlite_cache import SQLiteCache
         from bfinance.market.quotes import QuoteEngine
         from bfinance.screener.client import ScreenerClient

@@ -121,7 +121,7 @@ import dataclasses
 import logging
 import re
 from io import StringIO
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Mapping, Sequence
 
 import pandas as pd
 from bs4 import BeautifulSoup
@@ -164,13 +164,13 @@ NON_PERIOD_HEADERS: frozenset = frozenset({"indicator", "graph", "cagr 3 yrs", "
 #: as ``dict`` or ``str`` valued in both dumps. The drop is per-value rather than per-name, so an
 #: id missing from this list would be dropped too; the list is here so a reader can see what the
 #: non-numeric rows are.
-NON_NUMERIC_ROW_IDS: Tuple[str, ...] = (
+NON_NUMERIC_ROW_IDS: tuple[str, ...] = (
     "earnings_transcripts", "ai_summary", "results_pdf", "result_notes", "Annual_Reports",
 )
 
 #: The two TTM figures that carry **no** frequency suffix and are genuinely rows of the quarterly
 #: table. They are what the TTM request is cross-checked against.
-UNSUFFIXED_TTM_ROW_IDS: Tuple[str, ...] = ("NP_TTM", "EPS_TTM")
+UNSUFFIXED_TTM_ROW_IDS: tuple[str, ...] = ("NP_TTM", "EPS_TTM")
 
 _HTML_UNITS_NOTE = (
     "trendlyne.com SSR page. The JSON route states, verbatim: 'All financials are in INR Cr and "
@@ -298,7 +298,7 @@ def _assemble(
     basis: Basis,
     spec_name: str,
     periods: Sequence[str],
-    values: Mapping[str, Sequence[Optional[float]]],
+    values: Mapping[str, Sequence[float | None]],
     row_labels: Mapping[str, str],
     row_units: Mapping[str, str] = None,
     units_note: str = "",
@@ -318,11 +318,11 @@ def _assemble(
       trap 3: 13 advertised quarterly balance-sheet periods, 0 of 13 non-null, and reporting that
       as "the vendor published no balance sheet" is a false negative about the vendor.
     """
-    rows: Dict[str, Tuple[Optional[float], ...]] = {}
-    labels: Dict[str, str] = {}
-    row_units_out: Dict[str, str] = {}
-    unit_census: Dict[str, int] = {}
-    dropped: List[str] = []
+    rows: dict[str, tuple[float | None, ...]] = {}
+    labels: dict[str, str] = {}
+    row_units_out: dict[str, str] = {}
+    unit_census: dict[str, int] = {}
+    dropped: list[str] = []
     duplicates = 0
     for metric, cells in values.items():
         row = tuple(cells)
@@ -389,7 +389,7 @@ def _assemble(
 # --------------------------------------------------------------------------- #
 
 
-def html_table_headers(tag) -> List[str]:
+def html_table_headers(tag) -> list[str]:
     """Every ``<th>`` of a table's first row, in order, unfiltered.
 
     Unfiltered on purpose: the caller needs the *positions* of the period cells to index the
@@ -401,14 +401,14 @@ def html_table_headers(tag) -> List[str]:
     return [cell.get_text(" ", strip=True) for cell in header_row.find_all("th")]
 
 
-def html_row_ids(tag) -> List[str]:
+def html_row_ids(tag) -> list[str]:
     """The machine id of every data row, in document order.
 
     ``<td role="rowheader">`` holds ``<div class="indicator-code">`` whose text is the id, sitting
     *before* the display span. The class is the selector because the ``data-indcode`` attribute
     lives on that div and not on the ``<td>`` — verified, not assumed.
     """
-    ids: List[str] = []
+    ids: list[str] = []
     for cell in tag.find_all("td", attrs={"role": "rowheader"}):
         code = cell.find("div", class_="indicator-code")
         if code is not None:
@@ -416,7 +416,7 @@ def html_row_ids(tag) -> List[str]:
     return ids
 
 
-def _outermost_tables(soup: BeautifulSoup) -> List[Any]:
+def _outermost_tables(soup: BeautifulSoup) -> list[Any]:
     """Top-level ``<table>`` elements, skipping nested ones.
 
     Same rule as :func:`bfinance.trendlyne.tables.find_tables` uses, and it has to be the same
@@ -427,8 +427,8 @@ def _outermost_tables(soup: BeautifulSoup) -> List[Any]:
 
 
 def classify_html_tables(
-    html: str, *, _tags: Optional[Sequence[Any]] = None
-) -> List[Optional[str]]:
+    html: str, *, _tags: Sequence[Any] | None = None
+) -> list[str | None]:
     """Classify every outermost table on a trendlyne financials page, in document order.
 
     Header identification first, row id second, and the order is the whole point: the two P&L
@@ -452,7 +452,7 @@ def classify_html_tables(
     by_header = [spec for spec in specs if spec.identified_by == "header"]
     by_row_id = [spec for spec in specs if spec.identified_by == "row_id"]
 
-    found: List[Optional[str]] = []
+    found: list[str | None] = []
     for tag in tags:
         headers = html_table_headers(tag)
         name = next((spec.name for spec in by_header if identify_by_header(headers, spec)), None)
@@ -467,7 +467,7 @@ def parse_financials_html(
     html: str,
     request: StatementRequest,
     *,
-    spec_name: Optional[str] = None,
+    spec_name: str | None = None,
 ) -> StatementResult:
     """Read one statement out of the ``/fundamentals/financials/`` SSR page.
 
@@ -588,7 +588,7 @@ def parse_financials_html(
                 f"{spec_name!r} has no TTM column. Its period cells are {period_labels[:4]}…"
                 f"{period_labels[-2:]}. Only the annual P&L table on this site carries one."
             )
-        periods: Tuple[str, ...] = (TTM,)
+        periods: tuple[str, ...] = (TTM,)
         frame_columns = [str(frame.columns[period_positions[ttm_at]])]
     else:
         periods = order_periods(period_labels)
@@ -608,10 +608,10 @@ def parse_financials_html(
         )
 
     label_column = str(frame.columns[0])
-    values: Dict[str, List[Optional[float]]] = {}
-    labels: Dict[str, str] = {}
+    values: dict[str, list[float | None]] = {}
+    labels: dict[str, str] = {}
     duplicates = 0
-    dropped: List[str] = []
+    dropped: list[str] = []
     seen: set = set()
     for row_id, (_, row) in zip(row_ids, frame.iterrows(), strict=True):
         if row_id in seen:
@@ -667,7 +667,7 @@ def _with_duplicate_count(
 #: ``body.order.annual.bs`` both list 13 and 11 periods respectively, and neither is a period set
 #: the balance-sheet rows have. The quarterly cells for a balance sheet simply are not in this
 #: table, which is why there is no quarterly entry for ``BALANCE_SHEET``.
-_JSON_LAYOUT: Dict[Tuple[StatementKind, Frequency], Tuple[str, str, str]] = {
+_JSON_LAYOUT: dict[tuple[StatementKind, Frequency], tuple[str, str, str]] = {
     (StatementKind.INCOME, Frequency.QUARTERLY): ("quarterlyDataDump", "quarter", "qtr"),
     (StatementKind.INCOME, Frequency.ANNUAL): ("annualDataDump", "annual", "annual"),
     (StatementKind.INCOME, Frequency.TTM): ("annualDataDump", "annual", "annual"),
@@ -678,7 +678,7 @@ _JSON_LAYOUT: Dict[Tuple[StatementKind, Frequency], Tuple[str, str, str]] = {
 #: The frequency suffix that marks a row id as belonging to a frequency. This is the vendor's own
 #: marker, and trap 3 in its entirety is that ``order`` advertises periods its ``_A`` rows do not
 #: have.
-_JSON_SUFFIX: Dict[Frequency, str] = {
+_JSON_SUFFIX: dict[Frequency, str] = {
     Frequency.QUARTERLY: "_Q",
     Frequency.ANNUAL: "_A",
     Frequency.TTM: "_A",
@@ -773,7 +773,7 @@ def _ordered_periods(
     order_root: str,
     group: str,
     frequency: Frequency,
-) -> List[str]:
+) -> list[str]:
     """Wire period labels, ordered by the vendor and **restricted to the dump's own keys**.
 
     ``body.order.{order_root}.{group}`` supplies the order; the *set* comes from the dump. A
@@ -1034,12 +1034,12 @@ def parse_fundamental_results(
             f"rather than returned as a frame of every row the vendor publishes."
         )
 
-    values: Dict[str, List[Optional[float]]] = {}
-    labels: Dict[str, str] = {}
-    row_units: Dict[str, str] = {}
+    values: dict[str, list[float | None]] = {}
+    labels: dict[str, str] = {}
+    row_units: dict[str, str] = {}
     numeric_empty: list[str] = []
     for row_id in ordered_ids:
-        cells: List[Optional[float]] = []
+        cells: list[float | None] = []
         has_number = False
         for period in periods:
             raw = _cell(dump.get(wire_by_period[period]), row_id)

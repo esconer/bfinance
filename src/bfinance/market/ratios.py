@@ -3,8 +3,9 @@ Custom Ratios Engine: Screener.in Ratio Search, Piotroski 9-Point Score,
 Altman Z-Score, Graham Number, Enterprise Value, and Quantitative Ratio Calculations.
 """
 
-from typing import Any, Dict, List, Optional, Tuple
 import math
+from typing import Any
+
 import httpx
 import pandas as pd
 
@@ -31,10 +32,10 @@ from bfinance.utils.exceptions import UpstreamServiceError
 #: This mirrors ``ticker._CASH_ROW_LABELS``. The duplicate is deliberate: ``bfinance.ticker`` is the
 #: facade over this engine and must not be a dependency of it, and the two tuples are pinned equal
 #: by ``tests/test_ratios_honesty.py::test_the_cash_hook_is_the_same_hook_in_both_modules``.
-_CASH_ROW_LABELS: Tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance")
+_CASH_ROW_LABELS: tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance")
 
 # Banking XBRL / statement metric aliases (named constants for AST literal-probe hygiene).
-_BANKING_METRIC_ALIASES: Dict[str, Tuple[str, ...]] = {
+_BANKING_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
     "gross_npa_pct": ("GrossNPA_Pct", "GrossNPA%", "Gross NPA %", "GNPA_Pct"),
     "net_npa_pct": ("NetNPA_Pct", "NetNPA%", "Net NPA %", "NNPA_Pct"),
     "crar_pct": ("CRAR_Pct", "CAR_Pct", "CapitalAdequacyRatio_Pct", "CRAR %", "CAR %"),
@@ -53,7 +54,7 @@ _BANKING_METRIC_ALIASES: Dict[str, Tuple[str, ...]] = {
 #: :meth:`bfinance.models.statements.FinancialStatement.to_dataframe`, which raises
 #: ``ParsingError`` on a ragged row) and a failure there propagates into the caller of
 #: :meth:`CustomRatiosCalculator.calculate_all_custom_ratios` rather than reaching a cell read.
-_CELL_READ_ERRORS: Tuple[type, ...] = (KeyError, IndexError, TypeError, ValueError)
+_CELL_READ_ERRORS: tuple[type, ...] = (KeyError, IndexError, TypeError, ValueError)
 
 
 def _safe_float(v: Any, default: float = 0.0) -> float:
@@ -118,7 +119,7 @@ def latest_pair(df: pd.DataFrame):
     return (cols[-1], cols[-2])
 
 
-def _cell(df: Any, row: str) -> Tuple[Optional[float], Optional[str]]:
+def _cell(df: Any, row: str) -> tuple[float | None, str | None]:
     """
     Read the latest value of one statement row. Returns ``(value, reason)``.
 
@@ -168,7 +169,7 @@ class ScreenerRatioSearch:
     HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
     @classmethod
-    def search(cls, query: str, timeout: float = 10.0) -> List[Dict[str, str]]:
+    def search(cls, query: str, timeout: float = 10.0) -> list[dict[str, str]]:
         """
         Search ratio dictionary on Screener.in.
 
@@ -223,7 +224,7 @@ class CustomRatiosCalculator:
     """
 
     @classmethod
-    def compute_banking_metrics(cls, df: Any) -> Dict[str, Any]:
+    def compute_banking_metrics(cls, df: Any) -> dict[str, Any]:
         """
         Extract Indian banking forensic asset-quality & capital metrics (GNPA %, NNPA %, CRAR %,
         PCR %, NIM %, CASA %, Credit/Deposit %) from either a wide XBRL DataFrame (periods down
@@ -233,8 +234,8 @@ class CustomRatiosCalculator:
         Obeys the strict honesty contract: unmeasured metrics stay ``None`` (never ``0.0``) and
         are listed in ``bfinance_omitted_metrics``.
         """
-        omitted: List[str] = []
-        metrics: Dict[str, Optional[float]] = {
+        omitted: list[str] = []
+        metrics: dict[str, float | None] = {
             "gross_npa_pct": None,
             "net_npa_pct": None,
             "crar_pct": None,
@@ -249,7 +250,7 @@ class CustomRatiosCalculator:
         col_lookup = {str(c).strip().lower(): str(c) for c in df.columns}
         idx_lookup = {str(i).strip().lower(): i for i in df.index}
 
-        def _read_latest(key: str) -> Optional[float]:
+        def _read_latest(key: str) -> float | None:
             for alias in _BANKING_METRIC_ALIASES[key]:
                 al = alias.strip().lower()
                 if al in col_lookup:
@@ -294,7 +295,7 @@ class CustomRatiosCalculator:
         return {**metrics, "bfinance_omitted_metrics": omitted}
 
     @classmethod
-    def _total_assets(cls, bs: pd.DataFrame, col: str) -> Optional[float]:
+    def _total_assets(cls, bs: pd.DataFrame, col: str) -> float | None:
         """Total Assets with Fixed plus Other fallback, else None."""
         try:
             if has(bs, "Total Assets", col):
@@ -317,14 +318,14 @@ class CustomRatiosCalculator:
         return None
 
     @classmethod
-    def calculate_piotroski_score(cls, pnl: pd.DataFrame, bs: pd.DataFrame, cf: pd.DataFrame) -> Dict[str, Any]:
+    def calculate_piotroski_score(cls, pnl: pd.DataFrame, bs: pd.DataFrame, cf: pd.DataFrame) -> dict[str, Any]:
         """
         Compute Joseph Piotroski 9-Point F-Score:
         - Profitability (4 points): Positive Net Income, Positive ROA, Positive CFO, CFO > Net Income (Quality of earnings)
         - Leverage & Liquidity (3 points): Lower Leverage YoY, Higher Current Ratio YoY, No Share Dilution YoY
         - Operating Efficiency (2 points): Higher Gross Margin YoY, Higher Asset Turnover YoY
         """
-        notes: List[str] = []
+        notes: list[str] = []
 
         def _cols_ok(df: pd.DataFrame) -> bool:
             try:
@@ -509,7 +510,7 @@ class CustomRatiosCalculator:
         return {"score": score, "max_score": 9, "breakdown": breakdown, "notes": list(notes)}
 
     @classmethod
-    def calculate_graham_number(cls, eps: Optional[float], book_value: Optional[float]) -> Optional[float]:
+    def calculate_graham_number(cls, eps: float | None, book_value: float | None) -> float | None:
         """
         Calculate Benjamin Graham Number = Sqrt(22.5 * EPS * BookValue).
         """
@@ -537,15 +538,15 @@ class CustomRatiosCalculator:
     @classmethod
     def calculate_all_custom_ratios(
         cls,
-        market_cap_cr: Optional[float],
-        current_price: Optional[float],
-        trailing_pe: Optional[float],
-        book_value: Optional[float],
-        eps: Optional[float],
+        market_cap_cr: float | None,
+        current_price: float | None,
+        trailing_pe: float | None,
+        book_value: float | None,
+        eps: float | None,
         pnl: pd.DataFrame,
         bs: pd.DataFrame,
         cf: pd.DataFrame,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """
         Compile complete dictionary of custom investment ratios.
 
@@ -578,11 +579,11 @@ class CustomRatiosCalculator:
         this method is entered, because the frames arrive already materialised; that channel is
         :attr:`bfinance.ticker.Ticker.valuation_measures`'s ``bfinance_balance_sheet_error``.
         """
-        ratios: Dict[str, Any] = {}
+        ratios: dict[str, Any] = {}
         # One line per metric that was left out and why, published as `bfinance_omitted_metrics`.
         # Collected from the first block onward so a reader of any ratio can find out why the
         # ones that are missing are missing.
-        omitted: List[str] = []
+        omitted: list[str] = []
 
         # 1. Piotroski F-Score
         piot = cls.calculate_piotroski_score(pnl, bs, cf)
@@ -627,8 +628,8 @@ class CustomRatiosCalculator:
 
         # Cash: the first label in the hook that is actually present. One note for all of them,
         # because "the source itemises no cash" is a single fact, not one per label tried.
-        cash_cr: Optional[float] = None
-        cash_reason: Optional[str] = (
+        cash_cr: float | None = None
+        cash_reason: str | None = (
             "cash leg: the upstream balance sheet has no itemised cash row (tried "
             f"{' / '.join(_CASH_ROW_LABELS)}); cash sits inside 'Other Assets', so the cash leg "
             "of mcap + debt - cash is unknown"
@@ -643,15 +644,15 @@ class CustomRatiosCalculator:
 
         # Explicit `is not None and > 0`, not truthiness: a market cap that failed to parse must
         # not read as a market cap of zero, which is the same defect as `or 0.0` was.
-        equity_leg: Optional[float] = None
+        equity_leg: float | None = None
         mcap = _safe_float(market_cap_cr, default=float("nan")) if market_cap_cr is not None else float("nan")
         if not (isinstance(mcap, float) and math.isnan(mcap)) and mcap > 0:
             equity_leg = float(mcap)
         else:
             omitted.append(f"equity leg: no usable market cap (got {market_cap_cr!r})")
 
-        ev: Optional[float] = None
-        ev_omitted: Optional[str] = None
+        ev: float | None = None
+        ev_omitted: str | None = None
         if cash_cr is None:
             ev_omitted = cash_reason
         elif debt_cr is None:

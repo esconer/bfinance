@@ -4,6 +4,7 @@ Generates multi-sheet professional financial model workbooks matching Screener.i
 """
 
 from pathlib import Path
+
 import pandas as pd
 
 from bfinance.models.company import CompanyProfile

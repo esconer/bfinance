@@ -109,15 +109,17 @@ import os
 import random
 import re
 import threading
-from datetime import date as _date, datetime, timedelta, timezone
+from datetime import date as _date
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Sequence, Union
 
 import httpx
 import numpy as np
 import pandas as pd
 
 from bfinance.nse.bhavcopy import iter_trading_days, to_date
+
 # The shared bridge replaces the local coroutine runner. The historical name is kept as an
 # alias because the public-surface contract asserts on the sync wrappers' source/seam.
 from bfinance.utils.async_bridge import run_async as _run_async
@@ -218,7 +220,7 @@ PROVENANCE = "nse_macro"
 
 #: The two hosts that serve ``/content/indices/ind_close_all_{DDMMYYYY}.csv`` with identical
 #: bytes. ``archives`` is the mirror; ``nsearchives`` is the one the recordings were taken from.
-HOSTS: Tuple[str, ...] = ("nsearchives.nseindia.com", "archives.nseindia.com")
+HOSTS: tuple[str, ...] = ("nsearchives.nseindia.com", "archives.nseindia.com")
 
 #: Host used when a caller names none.
 DEFAULT_HOST = HOSTS[0]
@@ -240,7 +242,7 @@ DATE_FORMAT = "%d-%m-%Y"
 COVERAGE_START = _date(2015, 1, 1)
 
 #: The 13 upstream field names, verbatim and in file order.
-RAW_FIELDS: Tuple[str, ...] = (
+RAW_FIELDS: tuple[str, ...] = (
     "Index Name",
     "Index Date",
     "Open Index Value",
@@ -259,7 +261,7 @@ RAW_FIELDS: Tuple[str, ...] = (
 #: Logical field -> the verbatim upstream column that carries it. The only way this module ever
 #: reaches a column. A renamed or reordered upstream header therefore changes the *error*,
 #: never the values.
-FIELD_MAP: Dict[str, str] = {
+FIELD_MAP: dict[str, str] = {
     "name": "Index Name",
     "date": "Index Date",
     "open": "Open Index Value",
@@ -277,7 +279,7 @@ FIELD_MAP: Dict[str, str] = {
 
 #: Output contract. The eleven data columns, plus two audit columns that make the
 #: not-applicable / missing distinction legible row by row.
-COLUMNS: Tuple[str, ...] = (
+COLUMNS: tuple[str, ...] = (
     "Open",
     "High",
     "Low",
@@ -298,13 +300,13 @@ NOT_APPLICABLE_COLUMN = "NotApplicable"
 UNPARSED_COLUMN = "Unparsed"
 
 #: Fields parsed as whole numbers. A fractional value in any of them is recorded, not rounded.
-INTEGER_FIELDS: Tuple[str, ...] = ("Volume",)
+INTEGER_FIELDS: tuple[str, ...] = ("Volume",)
 
 #: The three valuation fields, in the order :func:`MacroClient.valuations` reports them.
-VALUATION_FIELDS: Tuple[str, ...] = ("PE", "PB", "DivYield")
+VALUATION_FIELDS: tuple[str, ...] = ("PE", "PB", "DivYield")
 
 #: Fields bracketed by ``Low <= min(Open, Close) <= max(Open, Close) <= High``.
-_RANGE_FIELDS: Tuple[str, ...] = ("Low", "Open", "Close", "High")
+_RANGE_FIELDS: tuple[str, ...] = ("Low", "Open", "Close", "High")
 
 # --------------------------------------------------------------------------- attrs keys
 
@@ -384,7 +386,7 @@ FILE_INDEX_COUNT_ATTR = "bfinance_macro_file_index_count"
 #: Only two columns have one. ``confirmed`` says whether a unit can be asserted at all from
 #: the recorded artifacts; for ``P/E``, ``P/B`` and ``Div Yield`` it cannot, so ``unit`` is
 #: ``None`` and nothing is rescaled.
-UNITS: Dict[str, Dict[str, Any]] = {
+UNITS: dict[str, dict[str, Any]] = {
     "Open": {"unit": "index points", "labelled_in_header": False, "confirmed": False,
              "note": "A level in the index's own points, the index's base value."},
     "High": {"unit": "index points", "labelled_in_header": False, "confirmed": False,
@@ -424,7 +426,7 @@ UNITS: Dict[str, Dict[str, Any]] = {
 #: Sources a caller might expect and that are **documented as unavailable**, with the reason.
 #: Kept as data rather than as prose so a consumer can branch on it without parsing a docstring,
 #: and so a test can assert the reasons survive.
-UNAVAILABLE_SOURCES: Dict[str, Dict[str, Any]] = {
+UNAVAILABLE_SOURCES: dict[str, dict[str, Any]] = {
     "index_tri": {
         "available": False,
         "why": "No route exists. Four candidate routes were probed and every one returned "
@@ -542,7 +544,7 @@ def in_coverage(day: Union[str, _date, datetime, pd.Timestamp]) -> bool:
     return to_date(day) >= COVERAGE_START
 
 
-def iter_candidate_days(start, end, skip_weekends: bool = True) -> List[_date]:
+def iter_candidate_days(start, end, skip_weekends: bool = True) -> list[_date]:
     """Every candidate date in ``[start, end]``, ascending.
 
     Reuses :func:`bfinance.nse.bhavcopy.iter_trading_days` rather than reimplementing the walk,
@@ -558,7 +560,7 @@ def iter_candidate_days(start, end, skip_weekends: bool = True) -> List[_date]:
         first, last = to_date(start), to_date(end)
         if last < first:
             raise ValueError(f"end={last} is before start={first}")
-        days: List[_date] = []
+        days: list[_date] = []
         cursor = first
         while cursor <= last:
             days.append(cursor)
@@ -599,7 +601,7 @@ def reconstruct_change_pct(close: Any, points_change: Any) -> Any:
     return result
 
 
-def unavailable_sources() -> Dict[str, Dict[str, Any]]:
+def unavailable_sources() -> dict[str, dict[str, Any]]:
     """A copy of :data:`UNAVAILABLE_SOURCES`.
 
     A copy, so a caller annotating the result cannot corrupt the module-level record that the
@@ -614,14 +616,14 @@ def _now_utc() -> str:
 
 def _source_attrs(
     host: str, urls: Sequence[str], retrieved: Sequence[str]
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """The five provenance keys, on every return.
 
     ``bfinance_source_url`` and ``bfinance_retrieved_utc`` are set **only** when exactly one
     file was read, so a single-date read gets the simple scalar key a bhavcopy caller already
     knows, and a range read cannot have a single-URL key that silently describes one of many.
     """
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         HOST_ATTR: host,
         URLS_ATTR: list(urls),
         RETRIEVED_ALL_ATTR: list(retrieved),
@@ -633,7 +635,7 @@ def _source_attrs(
     return attrs
 
 
-def _state_counts(frame: pd.DataFrame, column: str) -> Dict[str, int]:
+def _state_counts(frame: pd.DataFrame, column: str) -> dict[str, int]:
     """Count, per field, how many rows list that field in one of the audit columns.
 
     An exact token match on a comma-delimited list, not a substring test: ``"PB"`` must not be
@@ -641,7 +643,7 @@ def _state_counts(frame: pd.DataFrame, column: str) -> Dict[str, int]:
     says ``"NotApplicable"``. Only non-zero entries appear, so a caller reading the dict gets
     the gaps rather than eleven zeroes.
     """
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     if column not in frame.columns or frame.empty:
         return counts
     for label in COLUMNS:
@@ -653,12 +655,12 @@ def _state_counts(frame: pd.DataFrame, column: str) -> Dict[str, int]:
     return counts
 
 
-def _coverage(frame: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
+def _coverage(frame: pd.DataFrame) -> dict[str, dict[str, Any]]:
     """Per valuation field: how many rows carry a value, and how many do not, and why not."""
     total = int(len(frame))
     not_applicable = _state_counts(frame, NOT_APPLICABLE_COLUMN)
     unparsed = _state_counts(frame, UNPARSED_COLUMN)
-    report: Dict[str, Dict[str, Any]] = {}
+    report: dict[str, dict[str, Any]] = {}
     for field in VALUATION_FIELDS:
         present = int(frame[field].notna().sum()) if total else 0
         report[field] = {
@@ -671,7 +673,7 @@ def _coverage(frame: pd.DataFrame) -> Dict[str, Dict[str, Any]]:
     return report
 
 
-def _field_states(raw: pd.Series) -> Tuple[pd.Series, pd.Series, pd.Series]:
+def _field_states(raw: pd.Series) -> tuple[pd.Series, pd.Series, pd.Series]:
     """Classify one raw column into (numeric, not-applicable, missing).
 
     Three states, decided here and nowhere else:
@@ -698,7 +700,7 @@ def _field_states(raw: pd.Series) -> Tuple[pd.Series, pd.Series, pd.Series]:
     return numeric, not_applicable, missing
 
 
-def _join_names(pieces: List[Any]) -> List[str]:
+def _join_names(pieces: list[Any]) -> list[str]:
     """Join one label per field per row into a single comma-joined string.
 
     Empty labels are skipped, so a row with only a not-applicable P/E reads ``"PE"`` and a row
@@ -714,7 +716,7 @@ def _join_names(pieces: List[Any]) -> List[str]:
 
 
 #: Logical field -> canonical output label, in :data:`COLUMNS` order. The parse loop's spine.
-CANONICAL_BINDING: Tuple[Tuple[str, str], ...] = (
+CANONICAL_BINDING: tuple[tuple[str, str], ...] = (
     ("open", "Open"),
     ("high", "High"),
     ("low", "Low"),
@@ -735,7 +737,7 @@ CANONICAL_BINDING: Tuple[Tuple[str, str], ...] = (
 def parse_index_close_csv(
     csv_text: str,
     *,
-    index: Optional[str] = None,
+    index: str | None = None,
     host: str = DEFAULT_HOST,
     url: str = "",
     retrieved_utc: str = "",
@@ -792,10 +794,10 @@ def parse_index_close_csv(
         [index_values, names.to_numpy()], names=["Date", "IndexName"]
     ))
 
-    not_applicable_names: List[Any] = []
-    unparsed_names: List[Any] = []
-    not_applicable_counts: Dict[str, int] = {}
-    unparsed_counts: Dict[str, int] = {}
+    not_applicable_names: list[Any] = []
+    unparsed_names: list[Any] = []
+    not_applicable_counts: dict[str, int] = {}
+    unparsed_counts: dict[str, int] = {}
 
     for field, label in CANONICAL_BINDING:
         numeric, not_applicable, missing = _field_states(frame[FIELD_MAP[field]])
@@ -854,7 +856,7 @@ def parse_index_close_csv(
         range_violations = int((~inside.fillna(False)).sum())
         nonpositive_close = int((out["Close"].astype("Float64") <= 0).sum())
 
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         "bfinance_raw_fields": list(RAW_FIELDS),
         "bfinance_field_map": dict(FIELD_MAP),
         NOT_APPLICABLE_ATTR: not_applicable_counts,
@@ -936,7 +938,7 @@ def select_index(frame: pd.DataFrame, index: str) -> pd.DataFrame:
     )
 
 
-def empty_index_frame(attrs: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
+def empty_index_frame(attrs: dict[str, Any] | None = None) -> pd.DataFrame:
     """An empty frame with the right index and dtypes — the honest shape of 'no file'.
 
     What a 404, a weekend or an exchange holiday yields. Never a synthesised row. Nullable
@@ -949,7 +951,7 @@ def empty_index_frame(attrs: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
         ],
         names=["Date", "IndexName"],
     )
-    data: Dict[str, Any] = {}
+    data: dict[str, Any] = {}
     for label in COLUMNS:
         data[label] = pd.array([], dtype="Int64" if label in INTEGER_FIELDS else "Float64")
     data[NOT_APPLICABLE_COLUMN] = pd.Series([], dtype="object")
@@ -995,7 +997,7 @@ class HttpSource:
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = 250.0,
     ) -> None:
         self.timeout = timeout
@@ -1016,7 +1018,7 @@ class HttpSource:
         await self._pool.aclose()
 
     @staticmethod
-    def _headers() -> Dict[str, str]:
+    def _headers() -> dict[str, str]:
         """Browser headers only. No cookie priming and no landing-page fetch — the index
         archive is a static file and needs neither, exactly like the bhavcopy archive."""
         return {
@@ -1029,8 +1031,8 @@ class HttpSource:
         """Reserve the shared, host-keyed slot for this archive request."""
         await pace_host_async(url, self.min_request_interval_ms)
 
-    async def get(self, url: str) -> Optional[bytes]:
-        last_error: Optional[Exception] = None
+    async def get(self, url: str) -> bytes | None:
+        last_error: Exception | None = None
         for attempt in range(self.max_retries):
             await self._throttle_pacing(url)
             try:
@@ -1109,9 +1111,9 @@ class RecordingSource:
         self.on_missing = on_missing
         #: Every basename this source was asked for, in order. The request count a range walk
         #: actually cost, measured rather than inferred.
-        self.requested: List[str] = []
+        self.requested: list[str] = []
 
-    def _resolve(self, url: str) -> Optional[Path]:
+    def _resolve(self, url: str) -> Path | None:
         basename = url.rsplit("/", 1)[-1]
         self.requested.append(basename)
         path = self.directory / basename
@@ -1125,7 +1127,7 @@ class RecordingSource:
             )
         return None
 
-    async def get(self, url: str) -> Optional[bytes]:
+    async def get(self, url: str) -> bytes | None:
         path = self._resolve(url)
         if path is None:
             return None
@@ -1161,12 +1163,12 @@ class MacroClient:
 
     def __init__(
         self,
-        source: Optional[Any] = None,
+        source: Any | None = None,
         *,
         host: str = DEFAULT_HOST,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = 250.0,
     ) -> None:
         self.host = validate_host(host)
@@ -1189,7 +1191,7 @@ class MacroClient:
 
     async def _read_day(
         self, day: _date
-    ) -> Tuple[Optional[pd.DataFrame], str, str]:
+    ) -> tuple[pd.DataFrame | None, str, str]:
         """Read and parse one date. Returns ``(frame_or_None, url, retrieved_utc)``."""
         url = self.url_for(day)
         payload = await self.source.get(url)
@@ -1232,7 +1234,7 @@ class MacroClient:
         return _run_async(self.all_indices_async(day))
 
     async def _read_single(
-        self, day, *, index: Optional[str] = None, raise_errors: bool = False
+        self, day, *, index: str | None = None, raise_errors: bool = False
     ) -> pd.DataFrame:
         clean_day = to_date(day)
         frame, url, retrieved = await self._read_day(clean_day)
@@ -1387,12 +1389,12 @@ class MacroClient:
             )
         candidates = iter_candidate_days(start, end, skip_weekends=skip_weekends)
 
-        frames: List[pd.DataFrame] = []
-        urls: List[str] = []
-        retrieved: List[str] = []
-        missing: List[str] = []
-        dates_with_file: List[str] = []
-        index_absent_on: List[str] = []
+        frames: list[pd.DataFrame] = []
+        urls: list[str] = []
+        retrieved: list[str] = []
+        missing: list[str] = []
+        dates_with_file: list[str] = []
+        index_absent_on: list[str] = []
         found_any = False
 
         for candidate in candidates:
@@ -1450,7 +1452,7 @@ class MacroClient:
             single.attrs.clear()
             frames.append(single)
 
-        merged: Dict[str, Any] = _source_attrs(self.host, urls, retrieved)
+        merged: dict[str, Any] = _source_attrs(self.host, urls, retrieved)
         merged["bfinance_macro_index"] = index
         merged[START_ATTR] = to_date(start).isoformat()
         merged[END_ATTR] = to_date(end).isoformat()
@@ -1525,7 +1527,7 @@ class MacroClient:
 
 # --------------------------------------------------------------------------- shortcuts
 
-_DEFAULT_CLIENT: Optional[MacroClient] = None
+_DEFAULT_CLIENT: MacroClient | None = None
 
 
 def _default_client() -> MacroClient:

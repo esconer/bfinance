@@ -5,8 +5,9 @@ High-throughput multi-ticker concurrent batch downloader matching yfinance downl
 import asyncio
 import inspect
 import logging
-from typing import List, Optional, Sequence, Union
 from datetime import datetime
+from typing import Sequence, Union
+
 import pandas as pd
 
 from bfinance.cache.sqlite_cache import SQLiteCache
@@ -75,8 +76,8 @@ async def _download_single(
     symbol: str,
     period: str,
     interval: str,
-    start: Optional[Union[str, datetime]],
-    end: Optional[Union[str, datetime]],
+    start: Union[str, datetime] | None,
+    end: Union[str, datetime] | None,
     actions: bool,
     auto_adjust: bool,
     back_adjust: bool,
@@ -84,13 +85,13 @@ async def _download_single(
     prepost: bool,
     repair: bool,
     rounding: bool,
-    proxy: Optional[str] = None,
+    proxy: str | None = None,
     raise_errors: bool = False,
-    source: Optional[str] = None,
-    sources: Optional[Sequence[str]] = None,
+    source: str | None = None,
+    sources: Sequence[str] | None = None,
     timeout: int = 10,
-    cache: Optional[SQLiteCache] = None,
-    screener_client: Optional[ScreenerClient] = None,
+    cache: SQLiteCache | None = None,
+    screener_client: ScreenerClient | None = None,
 ) -> pd.DataFrame:
     # The batch builds ONE cache and ONE client and hands them to every symbol here; ``None`` --
     # what a direct caller of this helper gets -- keeps the historical per-Ticker construction.
@@ -128,11 +129,11 @@ async def _download_single(
 
 
 async def _download_batch_async(
-    tickers: List[str],
+    tickers: list[str],
     period: str,
     interval: str,
-    start: Optional[Union[str, datetime]],
-    end: Optional[Union[str, datetime]],
+    start: Union[str, datetime] | None,
+    end: Union[str, datetime] | None,
     actions: bool = False,
     auto_adjust: bool = True,
     back_adjust: bool = False,
@@ -143,10 +144,10 @@ async def _download_batch_async(
     group_by: str = "column",
     multi_level_index: bool = True,
     max_concurrency: int = 5,
-    proxy: Optional[str] = None,
+    proxy: str | None = None,
     raise_errors: bool = False,
-    source: Optional[str] = None,
-    sources: Optional[Sequence[str]] = None,
+    source: str | None = None,
+    sources: Sequence[str] | None = None,
     timeout: int = 10,
     progress: bool = True,
 ) -> pd.DataFrame:
@@ -231,7 +232,7 @@ async def _download_batch_async(
         return frame
 
     data_frames = {}
-    first_upstream_error: Optional[BaseException] = None
+    first_upstream_error: BaseException | None = None
     empty_symbols: list = []
     failed_symbols: list = []
     answered_symbols = 0
@@ -309,12 +310,12 @@ async def _download_batch_async(
 
 
 def download(
-    tickers: Union[str, List[str]],
-    start: Optional[Union[str, datetime]] = None,
-    end: Optional[Union[str, datetime]] = None,
+    tickers: Union[str, list[str]],
+    start: Union[str, datetime] | None = None,
+    end: Union[str, datetime] | None = None,
     actions: bool = False,
     threads: bool = True,
-    ignore_tz: Optional[bool] = None,
+    ignore_tz: bool | None = None,
     group_by: str = "column",
     auto_adjust: bool = True,
     back_adjust: bool = False,
@@ -326,12 +327,12 @@ def download(
     prepost: bool = False,
     rounding: bool = False,
     timeout: int = 10,
-    proxy: Optional[str] = None,
-    session: Optional[object] = None,
+    proxy: str | None = None,
+    session: object | None = None,
     multi_level_index: bool = True,
     raise_errors: bool = False,
-    source: Optional[str] = None,
-    sources: Optional[Sequence[str]] = None,
+    source: str | None = None,
+    sources: Sequence[str] | None = None,
     **kwargs,
 ) -> pd.DataFrame:
     """

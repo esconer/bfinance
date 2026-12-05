@@ -109,7 +109,7 @@ package is called ``fundamentals_provider`` rather than ``trendlyne_provider``.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Mapping, Sequence
 
 from .model import Basis, Frequency, StatementKind
 
@@ -136,7 +136,7 @@ __all__ = [
 
 
 #: The two vendors, named as they must appear in every refusal message.
-VENDORS: Tuple[str, str] = ("screener.in", "trendlyne.com")
+VENDORS: tuple[str, str] = ("screener.in", "trendlyne.com")
 
 #: The sentence that makes the refusal actionable. Without it a caller reads "unsupported",
 #: files a bug, and waits for a release that is not coming.
@@ -148,14 +148,14 @@ UPLIMIT_NOTE = (
 
 #: trendlyne's one SSR route and one JSON route. Everything else under ``/fundamentals/`` is a
 #: shell (trap 1).
-TRENDLYNE_DATA_ROUTES: Tuple[str, ...] = (
+TRENDLYNE_DATA_ROUTES: tuple[str, ...] = (
     "/fundamentals/financials/{id}/{SYM}/{slug}/",
     "/fundamentals/get-fundamental_results-v2/{id}/{token}/",
 )
 
 #: The five tab pages that answer 200 with zero ``<table>``. Kept so the "not a data page"
 #: error can name what was fetched instead of saying "wrong page".
-TRENDLYNE_DECOY_ROUTES: Tuple[str, ...] = (
+TRENDLYNE_DECOY_ROUTES: tuple[str, ...] = (
     "/fundamentals/balance-sheet/",
     "/fundamentals/cash-flow/",
     "/fundamentals/quarterly-results/",
@@ -206,21 +206,21 @@ class TableSpec:
 
     name: str
     identified_by: str
-    header_signature: Tuple[Tuple[str, ...], ...] = ()
-    require_headers: Tuple[str, ...] = ()
-    forbid_headers: Tuple[str, ...] = ()
-    row_label_signature: Tuple[Tuple[str, ...], ...] = ()
+    header_signature: tuple[tuple[str, ...], ...] = ()
+    require_headers: tuple[str, ...] = ()
+    forbid_headers: tuple[str, ...] = ()
+    row_label_signature: tuple[tuple[str, ...], ...] = ()
     row_ids: frozenset = frozenset()
-    section_id: Optional[str] = None
+    section_id: str | None = None
     note: str = ""
 
 
-def _sig(*groups: Tuple[str, ...]) -> Tuple[Tuple[str, ...], ...]:
+def _sig(*groups: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
     return tuple(tuple(group) for group in groups)
 
 
 #: Every statement table this package knows how to recognise, across both vendors.
-TABLES: Dict[str, TableSpec] = {
+TABLES: dict[str, TableSpec] = {
     # ---- screener.in. Identified by section id, guarded by a row-label signature.
     #
     # The row-label groups are the six P&L lines all four of screener's statement sections are
@@ -370,12 +370,12 @@ class ProviderSpec:
 
     name: str
     payload: str
-    table: Optional[str]
-    bases: Tuple[Basis, ...]
+    table: str | None
+    bases: tuple[Basis, ...]
     note: str = ""
 
 
-PROVIDERS: Dict[str, ProviderSpec] = {
+PROVIDERS: dict[str, ProviderSpec] = {
     "screener": ProviderSpec(
         name="screener",
         payload="screener_html",
@@ -428,11 +428,11 @@ class Capability:
 
     kind: StatementKind
     frequency: Frequency
-    provider_names: Tuple[str, ...] = ()
+    provider_names: tuple[str, ...] = ()
     table_names: Mapping[str, str] = field(default_factory=dict)
-    unavailable_reason: Optional[str] = None
+    unavailable_reason: str | None = None
 
-    def tables(self) -> Dict[str, str]:
+    def tables(self) -> dict[str, str]:
         return dict(self.table_names)
 
     @property
@@ -445,7 +445,7 @@ class Capability:
 #: :data:`CAPABILITIES` because every cell in that matrix reads its reason from here, which is
 #: what makes the matrix complete: all nine (kind, frequency) pairs are keys, and the four that
 #: cannot be served carry a reason instead of a provider.
-UNAVAILABLE: Dict[Tuple[StatementKind, Frequency], str] = {
+UNAVAILABLE: dict[tuple[StatementKind, Frequency], str] = {
     (StatementKind.BALANCE_SHEET, Frequency.QUARTERLY): (
         "Neither vendor publishes a quarterly balance sheet. Measured 2026-09-28.\n"
         "  screener.in: the company page carries section#quarters (13 quarter columns, P&L rows "
@@ -497,9 +497,9 @@ UNAVAILABLE: Dict[Tuple[StatementKind, Frequency], str] = {
 def _cell(
     kind: StatementKind,
     frequency: Frequency,
-    screener: Optional[str] = None,
-    trendlyne_html: Optional[str] = None,
-    trendlyne_json: Optional[str] = None,
+    screener: str | None = None,
+    trendlyne_html: str | None = None,
+    trendlyne_json: str | None = None,
 ) -> Capability:
     """One matrix cell. The provider order here **is** the cascade's try-order.
 
@@ -508,8 +508,8 @@ def _cell(
     nine pairs rather than silently skipping the four that cannot be served. That is the whole
     defence against a caller (or a future edit) treating a refusal as a gap.
     """
-    names: List[str] = []
-    tables: Dict[str, str] = {}
+    names: list[str] = []
+    tables: dict[str, str] = {}
     for provider_name, table_name in (
         ("screener", screener),
         ("trendlyne-html", trendlyne_html),
@@ -530,7 +530,7 @@ def _cell(
 
 #: The measured matrix, complete: all three kinds x all three frequencies. Read the module
 #: docstring before adding a cell.
-CAPABILITIES: Dict[Tuple[StatementKind, Frequency], Capability] = {
+CAPABILITIES: dict[tuple[StatementKind, Frequency], Capability] = {
     (StatementKind.INCOME, Frequency.ANNUAL): _cell(
         StatementKind.INCOME, Frequency.ANNUAL,
         screener="screener_profit_loss", trendlyne_html="trendlyne_annual_income",
@@ -571,7 +571,7 @@ CAPABILITIES: Dict[Tuple[StatementKind, Frequency], Capability] = {
 }
 
 
-def providers_for(kind: StatementKind, frequency: Frequency) -> Tuple[ProviderSpec, ...]:
+def providers_for(kind: StatementKind, frequency: Frequency) -> tuple[ProviderSpec, ...]:
     """The ordered providers for one cell, or ``()`` when the capability does not exist.
 
     Order is the cascade's try-order and it is a decision, not an accident: screener.in first
@@ -586,7 +586,7 @@ def providers_for(kind: StatementKind, frequency: Frequency) -> Tuple[ProviderSp
     return tuple(PROVIDERS[name] for name in cell.provider_names)
 
 
-def unavailable_reason(kind: StatementKind, frequency: Frequency) -> Optional[str]:
+def unavailable_reason(kind: StatementKind, frequency: Frequency) -> str | None:
     """The measured reason a cell cannot be served, or ``None`` when it can.
 
     The reason is **data**, not a string built at the raise site, so the registry and the error
@@ -608,7 +608,7 @@ def capability_report() -> str:
         header,
     ]
     for kind in StatementKind:
-        cells: List[str] = []
+        cells: list[str] = []
         for frequency in (Frequency.ANNUAL, Frequency.QUARTERLY, Frequency.TTM):
             available = providers_for(kind, frequency)
             if available:
@@ -630,7 +630,7 @@ def capability_report() -> str:
 # --------------------------------------------------------------------------- #
 
 
-def _normalise(text: Optional[str]) -> str:
+def _normalise(text: str | None) -> str:
     """Whitespace-collapsed, lowercased, edge-punctuation stripped.
 
     The same folding :func:`bfinance.trendlyne.tables.normalize_header` performs, duplicated

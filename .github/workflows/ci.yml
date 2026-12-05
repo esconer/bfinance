@@ -55,6 +55,35 @@ jobs:
         run: uv run python tests/hermetic_offline_suite.py
 
   # ---------------------------------------------------------------------------
+  # REQUIRED job: build wheel/sdist and verify clean install + PEP 561 py.typed.
+  # ---------------------------------------------------------------------------
+  build-and-smoke:
+    name: Build Wheel & Smoke Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Build wheel and sdist
+        run: uv run --python 3.12 --with build python -m build
+
+      - name: Install built wheel into fresh environment and smoke-test
+        run: |
+          uv venv --python 3.12 /tmp/bfinance-smoke-venv
+          uv pip install --python /tmp/bfinance-smoke-venv/bin/python dist/*.whl
+          /tmp/bfinance-smoke-venv/bin/python -c "import pathlib, bfinance; marker = pathlib.Path(bfinance.__file__).parent / 'py.typed'; assert marker.is_file(), f'Missing PEP 561 marker: {marker}'; print('Smoke OK:', bfinance.__file__, 'py.typed present')"
+
+  # ---------------------------------------------------------------------------
   # NON-BLOCKING job: the live suite, so marking tests `live` never hides them.
   #
   # Single Python version on purpose: the live tests cost real wall-clock time

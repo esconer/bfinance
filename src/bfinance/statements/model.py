@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, Mapping, Optional, Tuple
+from typing import Any, Mapping
 
 import pandas as pd
 
@@ -154,7 +154,7 @@ ATTR_UNITS_NOTE = "bfinance_statements_units_note"
 
 #: Every key this package writes. Asserted to be the complete set by
 #: ``tests/test_statements_cascade.py``.
-ATTR_KEYS: Tuple[str, ...] = (
+ATTR_KEYS: tuple[str, ...] = (
     "bfinance_provenance",
     ATTR_SYMBOL,
     ATTR_PROVIDER,
@@ -236,8 +236,8 @@ class StatementResult:
     provider: str
     payload: str
     basis: Basis
-    periods: Tuple[str, ...]
-    rows: Mapping[str, Tuple[Optional[float], ...]]
+    periods: tuple[str, ...]
+    rows: Mapping[str, tuple[float | None, ...]]
     row_ids: Mapping[str, str] = field(default_factory=dict)
     row_labels: Mapping[str, str] = field(default_factory=dict)
     #: The **vendor's own unit string** per row, verbatim, or ``""`` when the route that produced
@@ -253,17 +253,17 @@ class StatementResult:
     #: for the one rule that reads this, and why it is the positive one.
     row_units: Mapping[str, str] = field(default_factory=dict)
     identified_by: str = ""
-    identify_note: Optional[str] = None
+    identify_note: str | None = None
     #: Every provider the registry lists for this (kind, frequency), in order — the basis on which
     #: :attr:`served` and :attr:`fallback_from` are decided. Empty for a result built by calling
     #: a provider directly rather than through the cascade.
-    registry_order: Tuple[str, ...] = ()
+    registry_order: tuple[str, ...] = ()
     #: The providers that were actually **asked** for this result, in order. A basis-skipped
     #: provider is absent from this tuple and present in :attr:`skip_reasons`.
-    providers_tried: Tuple[str, ...] = ()
+    providers_tried: tuple[str, ...] = ()
     skip_reasons: Mapping[str, str] = field(default_factory=dict)
     duplicate_rows: int = 0
-    dropped_rows: Tuple[str, ...] = ()
+    dropped_rows: tuple[str, ...] = ()
     omitted_rows: int = 0
     #: Row ids present in the payload at this frequency that this result does not carry, because
     #: the provider placed them in another statement or in a category :class:`StatementKind` has no
@@ -274,7 +274,7 @@ class StatementResult:
     #: :attr:`excluded_rows` counted per reason, so a ratio exclusion is distinguishable from an
     #: uncategorised one.
     excluded_row_census: Mapping[str, int] = field(default_factory=dict)
-    units_note: Optional[str] = None
+    units_note: str | None = None
 
     def __post_init__(self) -> None:
         if len(set(self.periods)) != len(self.periods):
@@ -307,7 +307,7 @@ class StatementResult:
         return self.request.frequency
 
     @property
-    def metrics(self) -> Tuple[str, ...]:
+    def metrics(self) -> tuple[str, ...]:
         """Row labels, in the provider's own order."""
         return tuple(self.rows)
 
@@ -332,7 +332,7 @@ class StatementResult:
         return bool(self.fallback_from)
 
     @property
-    def fallback_from(self) -> Tuple[str, ...]:
+    def fallback_from(self) -> tuple[str, ...]:
         """The registered providers ahead of the one that answered, in registry order."""
         if self.provider not in self.registry_order:
             return tuple(self.registry_order)
@@ -369,7 +369,7 @@ class StatementResult:
 
     # -- access ------------------------------------------------------------ #
 
-    def metric(self, name: str) -> Dict[str, Optional[float]]:
+    def metric(self, name: str) -> dict[str, float | None]:
         """One row as ``{period: value}``.
 
         The lookup is case-insensitive on the provider's own label, matching
@@ -396,9 +396,9 @@ class StatementResult:
 
     # -- serialisation ----------------------------------------------------- #
 
-    def attrs(self) -> Dict[str, Any]:
+    def attrs(self) -> dict[str, Any]:
         """The full ``attrs`` mapping, using only keys in :data:`ATTR_KEYS`."""
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "bfinance_provenance": PROVENANCE,
             ATTR_SYMBOL: self.request.symbol,
             ATTR_PROVIDER: self.provider,

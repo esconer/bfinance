@@ -111,7 +111,7 @@ import random
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlencode
 
 import httpx
@@ -196,7 +196,7 @@ _MAX_RETRY_AFTER_SEC = 30.0
 _WAF_ACTION_HEADER = "x-amzn-waf-action"
 
 
-def _parse_retry_after(response: Optional[httpx.Response]) -> Optional[float]:
+def _parse_retry_after(response: httpx.Response | None) -> float | None:
     """Parse a delta-seconds ``Retry-After`` header, capped. Twin of ``client._parse_retry_after``.
 
     ``None`` when the header is absent, unparseable or negative. Reproduced here rather than
@@ -227,7 +227,7 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 #: module's own contract promises per side. **Additions are fine and are carried through**; only a
 #: *removal* trips this, which is the direction worth a loud failure, because a renamed or
 #: dropped column would otherwise become a quietly mislabelled one.
-_REQUIRED_UNIQUE_NAMES: Tuple[str, ...] = (
+_REQUIRED_UNIQUE_NAMES: tuple[str, ...] = (
     "strike_price",
     "current_price_call",
     "current_price_put",
@@ -244,7 +244,7 @@ _REQUIRED_UNIQUE_NAMES: Tuple[str, ...] = (
 #: ``total_call_OI``, ``total_put_OI``, ``total_OI``, ``total_call_vol``, ``total_put_vol`` and
 #: ``FNO_TOTAL_VOL``. A key the response does not carry is written as ``None``, never zero and
 #: never omitted silently.
-_STOCK_LEVEL_TOTALS: Tuple[Tuple[str, str], ...] = (
+_STOCK_LEVEL_TOTALS: tuple[tuple[str, str], ...] = (
     ("total_call_OI", "total_call_oi"),
     ("total_put_OI", "total_put_oi"),
     ("total_OI", "total_oi"),
@@ -338,13 +338,13 @@ class OptionChainResult:
     """
 
     chain: pd.DataFrame
-    summary: Dict[str, Any] = field(default_factory=dict)
+    summary: dict[str, Any] = field(default_factory=dict)
     expiry: str = ""
-    contract_last_updated: Optional[str] = None
-    attrs: Dict[str, Any] = field(default_factory=dict)
+    contract_last_updated: str | None = None
+    attrs: dict[str, Any] = field(default_factory=dict)
 
 
-def _unique_names(headers: Any) -> List[str]:
+def _unique_names(headers: Any) -> list[str]:
     """The ``unique_name`` of each header, in wire order.
 
     Raises:
@@ -357,7 +357,7 @@ def _unique_names(headers: Any) -> List[str]:
             f"SmartOptions option chain: body.tableHeaders is {type(headers).__name__}, "
             f"expected a list. Upstream schema may have changed."
         )
-    names: List[str] = []
+    names: list[str] = []
     for position, header in enumerate(headers):
         if not isinstance(header, dict):
             raise TrendlyneSchemaError(
@@ -461,7 +461,7 @@ def _long_rows(
 
 def parse_expiry_dates(
     payload: Any, *, mtype: str = "options"
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Parse ``/phoenix/api/fno/get-expiry-dates/`` into validated ISO expiry dates.
 
     Pure: no I/O. Unwraps the standard Trendlyne envelope (``head.status == "0"``), validates
@@ -484,7 +484,7 @@ def parse_expiry_dates(
             f"{context}: body.expiryDates is {type(raw_dates).__name__}, expected a list of "
             f"ISO YYYY-MM-DD dates. Body keys: {sorted(body)[:12]}."
         )
-    expiry_dates: List[str] = []
+    expiry_dates: list[str] = []
     for raw in raw_dates:
         if not isinstance(raw, str):
             continue
@@ -498,7 +498,7 @@ def parse_expiry_dates(
             f"(raw={raw_dates[:5]!r})."
         )
     raw_default = body.get("default_expiry_date")
-    default_expiry: Optional[str] = None
+    default_expiry: str | None = None
     if isinstance(raw_default, str) and raw_default.strip():
         try:
             default_expiry = validate_expiry(raw_default)
@@ -517,7 +517,7 @@ def parse_expiry_dates(
 
 
 def parse_option_chain(
-    payload: Any, *, symbol: str, expiry: str, source: Optional[str] = None
+    payload: Any, *, symbol: str, expiry: str, source: str | None = None
 ) -> OptionChainResult:
     """Turn a recorded or live SmartOptions chain payload into an :class:`OptionChainResult`.
 
@@ -585,7 +585,7 @@ def parse_option_chain(
     pcr_metrics = stock_level.get("PCR_metrcs")
     pcr_metrics = dict(pcr_metrics) if isinstance(pcr_metrics, Mapping) else {}
 
-    summary: Dict[str, Any] = {
+    summary: dict[str, Any] = {
         # Top-level headline numbers. None when absent, never 0.0 — a max pain the vendor did not
         # send is not a max pain of zero, and the two are indistinguishable to a downstream screen.
         "maxPain": body.get("maxPain"),
@@ -609,7 +609,7 @@ def parse_option_chain(
     if not isinstance(contract_last_updated, str) or not contract_last_updated:
         contract_last_updated = None
 
-    attrs: Dict[str, Any] = {
+    attrs: dict[str, Any] = {
         # The provenance tag this module exists to be distinct on. Never "trendlyne": a different
         # host, a different crawl-delay and a different contract. The KEY is the cross-package one
         # every other producer in bfinance publishes (nse/bhavcopy.py, ownership.py, tables.py), so
@@ -689,10 +689,10 @@ class SmartOptionsClient:
         self,
         timeout: float = 20.0,
         max_retries: int = 3,
-        proxy: Optional[str] = None,
+        proxy: str | None = None,
         min_request_interval_ms: float = DEFAULT_MIN_REQUEST_INTERVAL_MS,
-        base_url: Optional[str] = None,
-        transport: Optional[httpx.AsyncBaseTransport] = None,
+        base_url: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
         allow_smart_options: bool = False,
     ) -> None:
         self.timeout = timeout
@@ -705,9 +705,9 @@ class SmartOptionsClient:
         #: The URL the most recent successful request resolved to, as the response saw it. Read
         #: it; it exists so ``attrs`` can name where the data actually came from rather than where
         #: the client meant to look. ``None`` until a request has succeeded.
-        self.last_url: Optional[str] = None
+        self.last_url: str | None = None
 
-    def _require_smart_options(self, allowed: Optional[bool]) -> None:
+    def _require_smart_options(self, allowed: bool | None) -> None:
         """Refuse the request when the opt-in is closed, naming the constant that opens it.
 
         Mirrors :meth:`bfinance.trendlyne.client.TrendlyneClient._require_member_search` in shape
@@ -739,7 +739,7 @@ class SmartOptionsClient:
             f"into that rather than inherit it."
         )
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         """Browser headers plus the two same-origin headers this host expects.
 
         The route answers a phoenix JSON feed rather than a page, so ``Accept`` is
@@ -791,12 +791,12 @@ class SmartOptionsClient:
         where a caller looks first.
         """
         url = f"{self.base_url}{path}"
-        last_error: Optional[Exception] = None
-        last_response_error: Optional[TrendlyneError] = None
+        last_error: Exception | None = None
+        last_response_error: TrendlyneError | None = None
 
         for attempt in range(self.max_retries):
             await self._throttle_pacing()
-            client_kwargs: Dict[str, Any] = {
+            client_kwargs: dict[str, Any] = {
                 "timeout": self.timeout,
                 "follow_redirects": True,
             }
@@ -911,14 +911,14 @@ class SmartOptionsClient:
 
     async def _fetch_expiry_info_async(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         *,
         mtype: str = "options",
-        allow_smart_options: Optional[bool] = None,
-    ) -> Dict[str, Any]:
+        allow_smart_options: bool | None = None,
+    ) -> dict[str, Any]:
         """Fetch and parse ``/phoenix/api/fno/get-expiry-dates/``."""
         self._require_smart_options(allow_smart_options)
-        params: Dict[str, str] = {"mtype": str(mtype or "options").strip().lower()}
+        params: dict[str, str] = {"mtype": str(mtype or "options").strip().lower()}
         if symbol is not None:
             ticker = normalize_symbol(symbol)
             if ticker:
@@ -938,11 +938,11 @@ class SmartOptionsClient:
 
     async def expiry_dates_async(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         *,
         mtype: str = "options",
-        allow_smart_options: Optional[bool] = None,
-    ) -> List[str]:
+        allow_smart_options: bool | None = None,
+    ) -> list[str]:
         """Return available ISO ``YYYY-MM-DD`` expiry dates from SmartOptions."""
         info = await self._fetch_expiry_info_async(
             symbol, mtype=mtype, allow_smart_options=allow_smart_options
@@ -951,11 +951,11 @@ class SmartOptionsClient:
 
     def expiry_dates(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         *,
         mtype: str = "options",
-        allow_smart_options: Optional[bool] = None,
-    ) -> List[str]:
+        allow_smart_options: bool | None = None,
+    ) -> list[str]:
         """Sync variant of :meth:`expiry_dates_async`."""
         return run_async(
             self.expiry_dates_async(
@@ -965,10 +965,10 @@ class SmartOptionsClient:
 
     async def default_expiry_async(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         *,
         mtype: str = "options",
-        allow_smart_options: Optional[bool] = None,
+        allow_smart_options: bool | None = None,
     ) -> str:
         """Return SmartOptions' active ``default_expiry_date`` (ISO ``YYYY-MM-DD``).
 
@@ -984,10 +984,10 @@ class SmartOptionsClient:
 
     def default_expiry(
         self,
-        symbol: Optional[str] = None,
+        symbol: str | None = None,
         *,
         mtype: str = "options",
-        allow_smart_options: Optional[bool] = None,
+        allow_smart_options: bool | None = None,
     ) -> str:
         """Sync variant of :meth:`default_expiry_async`."""
         return run_async(
@@ -999,9 +999,9 @@ class SmartOptionsClient:
     async def option_chain_async(
         self,
         symbol: str,
-        expiry: Optional[str] = None,
+        expiry: str | None = None,
         *,
-        allow_smart_options: Optional[bool] = None,
+        allow_smart_options: bool | None = None,
     ) -> OptionChainResult:
         """Fetch one option chain. The async half of the package's every-other-client twin.
 
@@ -1061,9 +1061,9 @@ class SmartOptionsClient:
     def option_chain(
         self,
         symbol: str,
-        expiry: Optional[str] = None,
+        expiry: str | None = None,
         *,
-        allow_smart_options: Optional[bool] = None,
+        allow_smart_options: bool | None = None,
     ) -> OptionChainResult:
         """Sync variant of :meth:`option_chain_async`, on the repo's shared bridge."""
         return run_async(

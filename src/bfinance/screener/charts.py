@@ -3,8 +3,10 @@ Historical valuation multiples and price time series engine from Screener.in.
 """
 
 import math
-from typing import Any, Dict
+from typing import Any
+
 import pandas as pd
+
 from bfinance.utils.formatting import parse_indian_number
 
 #: Provenance tag for every frame this module builds, named as a module constant (not a literal
@@ -65,7 +67,7 @@ class ScreenerChartEngine:
         return cls.METRIC_QUERIES.get(clean_key, metric)
 
     @classmethod
-    def parse_chart_json_to_dataframe(cls, raw_json: Dict[str, Any]) -> pd.DataFrame:
+    def parse_chart_json_to_dataframe(cls, raw_json: dict[str, Any]) -> pd.DataFrame:
         """
         Convert Screener chart API JSON into a clean time-indexed Pandas DataFrame.
 
@@ -80,7 +82,7 @@ class ScreenerChartEngine:
         if not isinstance(datasets, list) or not datasets:
             return _publish(pd.DataFrame())
 
-        series_dict: Dict[str, Dict[str, float]] = {}
+        series_dict: dict[str, dict[str, float]] = {}
         for ds in datasets:
             if not isinstance(ds, dict):
                 continue
@@ -88,7 +90,7 @@ class ScreenerChartEngine:
             values = ds.get("values", [])
             if not isinstance(values, list):
                 continue
-            data_map: Dict[str, float] = {}
+            data_map: dict[str, float] = {}
             for item in values:
                 if isinstance(item, (list, tuple)) and len(item) >= 2:
                     date_str = str(item[0])

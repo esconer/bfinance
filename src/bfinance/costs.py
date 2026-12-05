@@ -136,7 +136,7 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Sequence, Union
 
 import httpx
 
@@ -168,7 +168,7 @@ STATUTORY = "statutory"
 CONTRACTUAL = "contractual"
 
 #: Ordering used when reporting provenance, so the output is deterministic.
-AUTHORITIES: Tuple[str, ...] = (EXCHANGE_PUBLISHED, STATUTORY, CONTRACTUAL)
+AUTHORITIES: tuple[str, ...] = (EXCHANGE_PUBLISHED, STATUTORY, CONTRACTUAL)
 
 #: Component names. These are the keys of every cost breakdown this module returns.
 STT = "stt"
@@ -180,7 +180,7 @@ GST = "gst"
 BROKERAGE = "brokerage"
 
 #: Every component, in the order a statement of account conventionally lists them.
-COMPONENTS: Tuple[str, ...] = (
+COMPONENTS: tuple[str, ...] = (
     STT, STAMP_DUTY, EXCHANGE_CHARGE, IPFT, SEBI_TURNOVER, GST, BROKERAGE,
 )
 
@@ -251,7 +251,7 @@ BASE_TRADED_VALUE = "traded_value"
 #: ... except equity options, where the circular's own column heading says "on premium".
 BASE_PREMIUM = "premium"
 
-SHAPE_KEYS: Tuple[str, ...] = (
+SHAPE_KEYS: tuple[str, ...] = (
     DELIVERY_BUY, DELIVERY_SELL, INTRADAY_BUY, INTRADAY_SELL,
     EOF_UNIT_SELL, OPTION_SALE, OPTION_EXERCISED, FUTURES_SALE,
 )
@@ -278,8 +278,8 @@ class TransactionShape:
     key: str
     segment: str
     exchange_base: str
-    stt_pct_key: Optional[str]
-    stt_row: Optional[str]
+    stt_pct_key: str | None
+    stt_row: str | None
     stamp_duty_applies: bool
     description: str
 
@@ -290,7 +290,7 @@ class TransactionShape:
 #: of an equity share ... settled otherwise than by the actual delivery" — it taxes the sale leg
 #: at 0.025% and states no purchase rate. The zero is a transcription of an absent row, not a
 #: guess, and ``stt_pct_key`` is ``None`` so the schedule can say so out loud.
-SHAPES: Dict[str, TransactionShape] = {
+SHAPES: dict[str, TransactionShape] = {
     DELIVERY_BUY: TransactionShape(
         DELIVERY_BUY, CASH_MARKET, BASE_TRADED_VALUE, "delivery_purchase", "1", True,
         "Purchase of an equity share in a company or a unit of a business trust, settled by the "
@@ -460,7 +460,7 @@ _MONTHS = {
 }
 
 
-def parse_upstream_date(text: Optional[str]) -> Optional[date]:
+def parse_upstream_date(text: str | None) -> date | None:
     """Parse NSE's ``March 31, 2026`` into a :class:`datetime.date`.
 
     Returns ``None`` rather than guessing when the month name is unknown — a date this module
@@ -478,9 +478,9 @@ def parse_upstream_date(text: Optional[str]) -> Optional[date]:
     return date(int(match.group(3)), month, int(match.group(2)))
 
 
-def _money(groups: Sequence[Optional[str]]) -> List[float]:
+def _money(groups: Sequence[str | None]) -> list[float]:
     """Turn the permissive ``Rs.`` captures into floats, dropping separators pypdf inserted."""
-    out: List[float] = []
+    out: list[float] = []
     for raw in groups:
         if raw is None:
             out.append(float("nan"))
@@ -511,13 +511,13 @@ class Circular:
 
 
 #: Where each circular lives. ``nsearchives`` serves both with no cookie prime.
-CIRCULAR_URLS: Dict[str, str] = {
+CIRCULAR_URLS: dict[str, str] = {
     "NSE/FATAX/73524": "https://nsearchives.nseindia.com/content/circulars/FATAX73524.pdf",
     "NSE/FA/73061": "https://nsearchives.nseindia.com/content/circulars/FA73061.pdf",
 }
 
 #: Bytes and digest prefix of each original, so a fixture can be checked against the real thing.
-CIRCULAR_ORIGINALS: Dict[str, Tuple[int, str]] = {
+CIRCULAR_ORIGINALS: dict[str, tuple[int, str]] = {
     "NSE/FATAX/73524": (358718, "f4cbd1f917f88dcb"),
     "NSE/FA/73061": (163365, "6085601a26177ed6"),
 }
@@ -540,7 +540,7 @@ class SegmentCharge:
     ipft: float
     unit: str = RATE_UNIT
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "segment": self.segment,
             "total_rs_per_crore_each_side": self.total,
@@ -557,8 +557,8 @@ class ExchangeChargeRegime:
     """Exchange charge + IPFT for every segment over one date window."""
 
     effective_from: date
-    effective_to: Optional[date]
-    segments: Dict[str, SegmentCharge]
+    effective_to: date | None
+    segments: dict[str, SegmentCharge]
     source: str
     derived: bool
     why: str
@@ -582,7 +582,7 @@ class SttRate:
 
     pct: float
     payer: str
-    previous_pct: Optional[float]
+    previous_pct: float | None
     row: str
     marked_no_change: bool
 
@@ -592,12 +592,12 @@ class SttRegime:
     """STT rates for every shape over one date window."""
 
     effective_from: date
-    effective_to: Optional[date]
-    rates: Dict[str, SttRate]
+    effective_to: date | None
+    rates: dict[str, SttRate]
     source: str
     why: str
 
-    def for_key(self, pct_key: Optional[str]) -> SttRate:
+    def for_key(self, pct_key: str | None) -> SttRate:
         """The rate for a shape. ``None`` means the circular states no such rate.
 
         :data:`INTRADAY_BUY` reaches this with ``pct_key=None``, and the returned zero carries
@@ -637,7 +637,7 @@ STAMP_DUTY_PREVIOUS_PCT = 0.018
 GST_PCT = 18.0
 
 #: What fixes each declared rate, and whether an exchange circular states it.
-DECLARED_SOURCES: Dict[str, Tuple[str, str, bool]] = {
+DECLARED_SOURCES: dict[str, tuple[str, str, bool]] = {
     STT: ("exchange_published", "NSE circular implementing the Finance Act", True),
     EXCHANGE_CHARGE: ("exchange_published", "NSE circular (transaction charges)", True),
     IPFT: ("exchange_published", "NSE circular (NSE IPFT corpus contribution)", True),
@@ -720,7 +720,7 @@ def parse_stt_circular(text: str, *, url: str = "", original_bytes: int = 0,
         )
 
     # --- new regime, from the revision sentences
-    revisions: Dict[str, Tuple[float, float]] = {}
+    revisions: dict[str, tuple[float, float]] = {}
     for match in _STT_REVISION_RE.finditer(flat):
         wording = match.group(1)
         new_pct, old_pct = float(match.group(2)), float(match.group(3))
@@ -743,7 +743,7 @@ def parse_stt_circular(text: str, *, url: str = "", original_bytes: int = 0,
         )
 
     # --- unchanged rows, from the table
-    unchanged: Dict[str, SttRate] = {}
+    unchanged: dict[str, SttRate] = {}
     row_to_key = {
         "1": ("delivery_purchase", "Purchaser"),
         "2": ("delivery_sale", "Seller"),
@@ -836,14 +836,14 @@ class SttCircularData:
 
     circular: Circular
     effective_from: date
-    effective_to: Optional[date]
-    previous_effective_from: Optional[date]
-    previous_effective_to: Optional[date]
-    new_rates: Dict[str, SttRate]
-    previous_rates: Dict[str, SttRate]
-    lineage: List[Tuple[str, Optional[date]]]
+    effective_to: date | None
+    previous_effective_from: date | None
+    previous_effective_to: date | None
+    new_rates: dict[str, SttRate]
+    previous_rates: dict[str, SttRate]
+    lineage: list[tuple[str, date | None]]
     statute: str
-    assent_date: Optional[date]
+    assent_date: date | None
 
 
 def parse_exchange_charge_circular(
@@ -881,8 +881,8 @@ def parse_exchange_charge_circular(
 
     #: The circular states two triples per segment: the outflow in force when it was issued, and
     #: the revised one. Both are transcribed; neither is inferred from the other.
-    existing: Dict[str, SegmentCharge] = {}
-    revised: Dict[str, SegmentCharge] = {}
+    existing: dict[str, SegmentCharge] = {}
+    revised: dict[str, SegmentCharge] = {}
     for match in _SEGMENT_RE.finditer(flat):
         label = _SEGMENT_ALIAS.get(match.group(1))
         if label is None:  # pragma: no cover
@@ -913,13 +913,13 @@ def parse_exchange_charge_circular(
 
     txn_cuts = _TXN_CUT_RE.search(flat)
     ipft_cuts = _IPFT_CUT_RE.search(flat)
-    cuts: Optional[Tuple[float, ...]] = None
+    cuts: tuple[float, ...] | None = None
     if txn_cuts and ipft_cuts:
         cuts = tuple(
             float(re.sub(r"[,\s]", "", re.sub(r"(?i)\brs\.?\s*", "", group)))
             for group in txn_cuts.groups() + ipft_cuts.groups()
         )
-    prior: Dict[str, SegmentCharge] = {}
+    prior: dict[str, SegmentCharge] = {}
     cutover_match = _PRE2023_RE.search(flat)
     cutover = parse_upstream_date(cutover_match.group(1)) if cutover_match else None
     if cuts is not None and cutover is not None:
@@ -977,17 +977,17 @@ class ExchangeChargeCircularData:
 
     circular: Circular
     effective_from: date
-    effective_to: Optional[date]
+    effective_to: date | None
     #: The outflow in force when the circular was issued -- its "Existing outflow" column.
-    existing: Dict[str, SegmentCharge]
+    existing: dict[str, SegmentCharge]
     #: The revised outflow -- its "Revised outflow" column, effective from ``effective_from``.
-    revised: Dict[str, SegmentCharge]
+    revised: dict[str, SegmentCharge]
     #: The pre-2023-04-01 level, reconstructed from the deltas the circular states. Recorded for
     #: audit; it is **not** a servable regime, because it precedes the schedule's evidenced floor.
-    prior: Dict[str, SegmentCharge]
-    prior_effective_to: Optional[date]
+    prior: dict[str, SegmentCharge]
+    prior_effective_to: date | None
     sebi_directive: str
-    predecessors: List[Tuple[str, Optional[date]]]
+    predecessors: list[tuple[str, date | None]]
 
 
 # ------------------------------------------------------------------ the schedule
@@ -1003,10 +1003,10 @@ class CostSchedule:
 
     stt_circular: SttCircularData
     exchange_circular: ExchangeChargeCircularData
-    stt_regimes: Tuple[SttRegime, ...]
-    exchange_regimes: Tuple[ExchangeChargeRegime, ...]
+    stt_regimes: tuple[SttRegime, ...]
+    exchange_regimes: tuple[ExchangeChargeRegime, ...]
     floor: date
-    ceiling: Optional[date] = None
+    ceiling: date | None = None
     sebi_pct: float = SEBI_TURNOVER_PCT
     gst_pct: float = GST_PCT
     stamp_duty_pct: float = STAMP_DUTY_PCT
@@ -1075,7 +1075,7 @@ class CostSchedule:
 
     # ---------------------------------------------------------------- provenance
 
-    def provenance(self, day: date, shape: Union[str, TransactionShape] = DELIVERY_BUY) -> List[Dict[str, Any]]:
+    def provenance(self, day: date, shape: Union[str, TransactionShape] = DELIVERY_BUY) -> list[dict[str, Any]]:
         """Every component that applies to ``shape`` on ``day``, with who publishes it.
 
         This is the caller-facing answer to "which of these numbers can I check against a
@@ -1085,7 +1085,7 @@ class CostSchedule:
         resolved = validate_shape(shape)
         stt_regime = self.stt_regime_for(day)
         exch_regime = self.exchange_regime_for(day)
-        rows: List[Dict[str, Any]] = []
+        rows: list[dict[str, Any]] = []
 
         rate = stt_regime.for_key(resolved.stt_pct_key)
         authority, publisher, sourced = DECLARED_SOURCES[STT]
@@ -1233,7 +1233,7 @@ def schedule_from_circulars(stt_text: str, exchange_text: str) -> CostSchedule:
     # regime: it precedes the schedule's floor, and making it one would mean answering a 2014
     # query with a reconstruction. ``CostSchedule._require_covered`` refuses those dates instead.
     floor = date(2023, 4, 1)
-    regimes: List[ExchangeChargeRegime] = [
+    regimes: list[ExchangeChargeRegime] = [
         ExchangeChargeRegime(
             effective_from=floor,
             effective_to=exchange_data.effective_from - timedelta(days=1),
@@ -1281,7 +1281,7 @@ class LineItem:
     authority: str
     rupees: float
     bps: float
-    rate: Optional[float]
+    rate: float | None
     rate_unit: str
     payer: str
     shape: str
@@ -1294,7 +1294,7 @@ class LineItem:
     fixture_sourced: bool
     note: str = ""
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "component": self.component,
             "authority": self.authority,
@@ -1326,7 +1326,7 @@ class Leg:
     exchange_base_kind: str
     stamp_duty_pct: float
     brokerage_pct: float
-    items: Tuple[LineItem, ...]
+    items: tuple[LineItem, ...]
     gst_base: float
     gst_pct: float
 
@@ -1340,7 +1340,7 @@ class Leg:
     def component_rupees(self, component: str) -> float:
         return round(sum(i.rupees for i in self.items if i.component == component), 6)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "side": self.side,
             "shape": self.shape,
@@ -1412,7 +1412,7 @@ class CostQuote:
             )
         return self.component_rupees(component) / total
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "provenance": self.provenance_tag,
             "trade_date": self.trade_date.isoformat(),
@@ -1464,7 +1464,7 @@ def _leg(
     gst_base = brokerage_rupees + charge_rupees + sebi_rupees
     gst_rupees = round(gst_base * schedule.gst_pct / 100.0, 2)
 
-    def _bounds(regime) -> Tuple[str, str]:
+    def _bounds(regime) -> tuple[str, str]:
         return (
             regime.effective_from.isoformat(),
             "open" if regime.effective_to is None else regime.effective_to.isoformat(),
@@ -1479,7 +1479,7 @@ def _leg(
     # than implying a single timeless rate.
     stamp_from = STAMP_DUTY_EFFECTIVE_FROM.isoformat()
     stamp_to = "open" if day >= STAMP_DUTY_EFFECTIVE_FROM else STAMP_DUTY_EFFECTIVE_FROM.isoformat()
-    items: List[LineItem] = [
+    items: list[LineItem] = [
         LineItem(
             STT, EXCHANGE_PUBLISHED, stt_rupees,
             stt_rupees / amount * BPS_PER_UNIT if amount else 0.0,
@@ -1553,12 +1553,12 @@ def quote(
     *,
     trade_date: Union[str, date, datetime],
     buy_amount: float,
-    sell_amount: Optional[float] = None,
-    premium: Optional[float] = None,
-    buy_premium: Optional[float] = None,
-    sell_premium: Optional[float] = None,
+    sell_amount: float | None = None,
+    premium: float | None = None,
+    buy_premium: float | None = None,
+    sell_premium: float | None = None,
     brokerage_pct: float = 0.0,
-    schedule: Optional[CostSchedule] = None,
+    schedule: CostSchedule | None = None,
 ) -> CostQuote:
     """Price a round trip on ``trade_date``: two legs, rupees and bps, fully attributed.
 
@@ -1602,7 +1602,7 @@ def quote(
     if sell_amount is None:
         sell_amount = buy_amount
 
-    bases: Dict[str, float] = {}
+    bases: dict[str, float] = {}
     for resolved, side, amount in (
         (resolved_buy, "buy", buy_amount), (resolved_sell, "sell", sell_amount)
     ):
@@ -1708,8 +1708,8 @@ def _fixture_text(relative: str) -> str:
     layout. Returns ``""`` when not found, which makes the schedule builder raise a parse error
     naming the missing file instead of quietly pricing with empty rates.
     """
-    from importlib import resources
     import pathlib
+    from importlib import resources
 
     here = pathlib.Path(__file__).resolve()
     name = relative.split("/")[-1]
@@ -1732,12 +1732,12 @@ def _fixture_text(relative: str) -> str:
     return ""
 
 
-_BUNDLED: Optional[CostSchedule] = None
+_BUNDLED: CostSchedule | None = None
 
 
 def bundled_schedule(*, refresh: bool = False,
-                     stt_text: Optional[str] = None,
-                     exchange_text: Optional[str] = None) -> CostSchedule:
+                     stt_text: str | None = None,
+                     exchange_text: str | None = None) -> CostSchedule:
     """The schedule built from the bundled circular excerpts. Cached; issues no request.
 
     Pass ``refresh=True`` to rebuild, or the two texts to build from injected content — which is
@@ -1802,9 +1802,9 @@ class CostsClient:
         timeout: float = 30.0,
         ttl_hours: float = 24.0,
         max_retries: int = 3,
-        transport: Optional[httpx.AsyncBaseTransport] = None,
+        transport: httpx.AsyncBaseTransport | None = None,
         min_request_interval_ms: float = MIN_REQUEST_INTERVAL_MS,
-        text_extractor: Optional[Any] = None,
+        text_extractor: Any | None = None,
     ) -> None:
         self.timeout = timeout
         self.ttl_seconds = max(0.0, float(ttl_hours) * 3600.0)
@@ -1815,10 +1815,10 @@ class CostsClient:
         #: so the cache logic can be tested without a PDF dependency, and so a caller with a
         #: different PDF stack can supply it.
         self.text_extractor = text_extractor or extract_pdf_text
-        self._texts: Dict[str, Tuple[str, float]] = {}
+        self._texts: dict[str, tuple[str, float]] = {}
         self.request_count = 0
 
-    def _headers(self) -> Dict[str, str]:
+    def _headers(self) -> dict[str, str]:
         return {
             "User-Agent": random.choice(USER_AGENTS),
             "Accept": "application/pdf,*/*",
@@ -1830,7 +1830,7 @@ class CostsClient:
         """Pace against the shared per-host slot for this circular's URL."""
         await pace_host_async(CIRCULAR_URLS[ref], self.min_request_interval_ms)
 
-    def _cached(self, ref: str) -> Optional[str]:
+    def _cached(self, ref: str) -> str | None:
         if self.ttl_seconds <= 0.0:
             return None
         entry = self._texts.get(ref)
@@ -1857,10 +1857,10 @@ class CostsClient:
             cached = self._cached(ref)
             if cached is not None:
                 return cached
-        kwargs: Dict[str, Any] = {"timeout": self.timeout, "follow_redirects": True}
+        kwargs: dict[str, Any] = {"timeout": self.timeout, "follow_redirects": True}
         if self.transport is not None:
             kwargs["transport"] = self.transport
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
         async with httpx.AsyncClient(**kwargs) as client:
             for attempt in range(self.max_retries):
                 await self._throttle(ref)
@@ -1915,8 +1915,9 @@ def extract_pdf_text(payload: bytes) -> str:
     then raise :class:`CostScheduleParseError` naming the failure rather than returning zeros.
     """
     try:
-        from pypdf import PdfReader  # type: ignore
         import io
+
+        from pypdf import PdfReader  # type: ignore
 
         reader = PdfReader(io.BytesIO(payload))
         return "\n".join((page.extract_text() or "") for page in reader.pages)
