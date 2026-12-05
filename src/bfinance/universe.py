@@ -530,7 +530,7 @@ def _frame_attrs(
     retrieved_utc: str | None = None,
     basis: str = "current_snapshot",
     as_of: str | None = None,
-    coverage: "Coverage" | None = None,
+    coverage: Coverage | None = None,
     archive_root: str | None = None,
 ) -> dict[str, Any]:
     """Provenance for every frame this module hands back.
@@ -659,7 +659,7 @@ class MembershipDiff:
     unchanged_symbols: tuple[str, ...]
     older_rows: int
     newer_rows: int
-    coverage: "Coverage" | None = None
+    coverage: Coverage | None = None
 
     @property
     def unchanged(self) -> int:

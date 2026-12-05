@@ -1509,7 +1509,7 @@ class ParticipantFlowsClient:
 
 
 _DEFAULT_PARTICIPANT_CLIENT: ParticipantFlowsClient | None = None
-_DEFAULT_MUTUAL_FUND_CLIENT: "MutualFundClient" | None = None
+_DEFAULT_MUTUAL_FUND_CLIENT: MutualFundClient | None = None
 
 
 def _default_participant_client() -> ParticipantFlowsClient:

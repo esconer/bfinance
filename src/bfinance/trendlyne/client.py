@@ -1077,7 +1077,7 @@ def build_path(
     period: str = SNAPSHOT_PERIOD,
     metric: str = "",
     token: str = "",
-    group: "TrendlyneGroup" | None = None,
+    group: TrendlyneGroup | None = None,
 ) -> str:
     """Build a request path for a known endpoint, enforcing the rules that would otherwise
     produce a confusing server error.
