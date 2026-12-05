@@ -390,7 +390,7 @@ import numpy as np
 import pandas as pd
 from bs4 import BeautifulSoup
 
-from bfinance.utils.http import LoopClientPool
+from bfinance.utils.http import HostCircuitBreaker, LoopClientPool, compute_jittered_backoff
 from bfinance.utils.symbols import normalize_symbol
 
 from .errors import (
@@ -3386,6 +3386,7 @@ class TrendlyneClient:
         transport: httpx.AsyncBaseTransport | None = None,
         allow_member_search: bool = True,
         allow_full_search: bool = False,
+        circuit_breaker: HostCircuitBreaker | None = None,
     ) -> None:
         self.timeout = timeout
         self.max_retries = max(1, int(max_retries))
@@ -3431,6 +3432,7 @@ class TrendlyneClient:
         self._request_count: int = 0
         self._pool: LoopClientPool | None = None
         self._pool_config: tuple[float, str | None, httpx.AsyncBaseTransport | None] | None = None
+        self.circuit_breaker = circuit_breaker
 
     def _get_pool(self) -> LoopClientPool:
         config = (self.timeout, self.proxy, self.transport)
@@ -3441,6 +3443,7 @@ class TrendlyneClient:
                 transport=self.transport,
                 follow_redirects=True,
                 client_factory=lambda **kw: httpx.AsyncClient(**kw),
+                circuit_breaker=self.circuit_breaker,
             )
             self._pool_config = config
         return self._pool
@@ -3578,12 +3581,11 @@ class TrendlyneClient:
             self._request_count += 1
             pool = self._get_pool()
             try:
-                async with pool.session() as client:
-                    response = await client.get(url, headers=self._headers(referer, xhr=xhr))
+                response = await pool.get(url, headers=self._headers(referer, xhr=xhr))
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
                 if attempt < self.max_retries - 1:
-                    await asyncio.sleep(min(2.0 * (2**attempt), 8.0) + random.uniform(0, 0.5))
+                    await asyncio.sleep(compute_jittered_backoff(attempt, base=2.0, cap=8.0))
                 continue
 
             status = response.status_code

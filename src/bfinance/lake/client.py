@@ -37,6 +37,12 @@ import pandas as pd
 from bfinance.config import get_config
 from bfinance.utils.async_bridge import run_async
 from bfinance.utils.exceptions import UpstreamServiceError
+from bfinance.utils.http import (
+    CircuitBreakerOpenError,
+    HostCircuitBreaker,
+    _normalize_host,
+    compute_jittered_backoff,
+)
 
 logger = logging.getLogger("bfinance")
 
@@ -783,6 +789,7 @@ class LakeClient:
         lake_url: str | None = None,
         token: str | None = None,
         timeout: float = 20.0,
+        circuit_breaker: HostCircuitBreaker | None = None,
     ) -> None:
         cfg = get_config()
         self.lake_dir = Path(lake_dir).expanduser().resolve() if lake_dir is not None else cfg.lake_dir
@@ -791,6 +798,7 @@ class LakeClient:
             self.lake_url = self.lake_url.rstrip("/")
         self.token = token if token is not None else cfg.token
         self.timeout = timeout
+        self._circuit_breaker = circuit_breaker
 
         self._lock = threading.RLock()
         self._duck: Any = None
@@ -838,15 +846,17 @@ class LakeClient:
     @property
     def has_local(self) -> bool:
         lake_dir = self.lake_dir
+        if lake_dir is None:
+            return False
         cached = self._has_local_cache
-        if cached is not None and cached[0] == lake_dir:
-            return cached[1]
+        if cached is not None and cached[0] == lake_dir and cached[1]:
+            return True
         with self._lock:
             cached = self._has_local_cache
-            if cached is not None and cached[0] == lake_dir:
-                return cached[1]
-            present = bool(lake_dir and lake_dir.exists() and any(lake_dir.rglob("*.parquet")))
-            self._has_local_cache = (lake_dir, present)
+            if cached is not None and cached[0] == lake_dir and cached[1]:
+                return True
+            present = bool(lake_dir.exists() and any(lake_dir.rglob("*.parquet")))
+            self._has_local_cache = (lake_dir, True) if present else None
             return present
 
     @property
@@ -1276,19 +1286,31 @@ class LakeClient:
         follow_redirects: bool = True,
         max_retries: int = 3,
     ) -> httpx.Response:
+        breaker = self._circuit_breaker
         last_exc: Exception | None = None
         for attempt in range(max(1, int(max_retries))):
+            if breaker is not None and not breaker.allow_request(url):
+                host = _normalize_host(url)
+                retry_after = breaker.snapshot().get(host, {}).get("retry_after")
+                raise CircuitBreakerOpenError(host, retry_after=retry_after)
             try:
                 resp = self._http.get(url, headers=headers, follow_redirects=follow_redirects)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
+                if breaker is not None:
+                    breaker.record_failure(url)
                 last_exc = exc
                 if attempt < max_retries - 1:
-                    time.sleep(min(0.4 * (2**attempt), 2.5))
+                    time.sleep(compute_jittered_backoff(attempt, base=0.4, cap=2.5))
                     continue
                 raise
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < max_retries - 1:
-                time.sleep(min(0.4 * (2**attempt), 2.5))
-                continue
+            if resp.status_code in (429, 500, 502, 503, 504):
+                if breaker is not None:
+                    breaker.record_failure(url)
+                if attempt < max_retries - 1:
+                    time.sleep(compute_jittered_backoff(attempt, base=0.4, cap=2.5))
+                    continue
+            elif breaker is not None:
+                breaker.record_success(url)
             return resp
         assert last_exc is not None
         raise last_exc
@@ -2508,12 +2530,27 @@ class LakeClient:
         """Fetch a public fallback URL via the shared LakeClient HTTP client and host pacing."""
         from bfinance.utils.pacing import pace_host_sync
 
+        breaker = self._circuit_breaker
         cur_url = url
         resp: Any = None
         for _ in range(5):
+            if breaker is not None and not breaker.allow_request(cur_url):
+                host = _normalize_host(cur_url)
+                retry_after = breaker.snapshot().get(host, {}).get("retry_after")
+                raise CircuitBreakerOpenError(host, retry_after=retry_after)
             pace_host_sync(cur_url, _LIVE_PUBLIC_PACE_MS)
-            resp = self._http.get(cur_url)
+            try:
+                resp = self._http.get(cur_url)
+            except (httpx.TimeoutException, httpx.TransportError):
+                if breaker is not None:
+                    breaker.record_failure(cur_url)
+                raise
             status = getattr(resp, "status_code", None)
+            if isinstance(status, int) and (status == 429 or status >= 500):
+                if breaker is not None:
+                    breaker.record_failure(cur_url)
+            elif breaker is not None:
+                breaker.record_success(cur_url)
             if status in (301, 302, 303, 307, 308):
                 headers = getattr(resp, "headers", None) or {}
                 loc = headers.get("location") or headers.get("Location")

@@ -7,11 +7,13 @@ import warnings
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import numpy as np
 import pandas as pd
 import pytest
 
 from bfinance.lake.client import LakeClient, _apply_adjustments, _parse_mixed_dates
+from bfinance.utils.http import CircuitBreakerOpenError, HostCircuitBreaker
 
 
 def _write_pq(path: Path, df: pd.DataFrame) -> None:
@@ -358,3 +360,37 @@ def test_history_and_panel_total_return_preserve_post_end_dividends(tmp_path: Pa
     assert "nse_cm_2018.parquet" in read_paths
     assert "nse_cm_2020.parquet" not in read_paths
     assert sa.iloc[0]["Close"] == pytest.approx(100.0)
+
+
+def test_has_local_negative_result_not_stuck_when_parquet_appears_later(tmp_path: Path) -> None:
+    empty_dir = tmp_path / "delayed_lake"
+    empty_dir.mkdir()
+    lc = LakeClient(lake_dir=empty_dir, lake_url="")
+    assert lc.has_local is False
+
+    # Adding parquet later must be detected without requiring reload()
+    _write_pq(empty_dir / "equities" / "nse_cm_2025.parquet", pd.DataFrame([{"Date": "2025-01-02"}]))
+    assert lc.has_local is True
+
+    # Once True, cached without repeating rglob()
+    with patch.object(Path, "rglob", side_effect=AssertionError("rglob should not be called when cached True")):
+        assert lc.has_local is True
+
+
+def test_lake_client_http_get_uses_circuit_breaker_and_jittered_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    breaker = HostCircuitBreaker(failure_threshold=2, recovery_timeout=30.0)
+    sleeps: list[float] = []
+    monkeypatch.setattr("bfinance.lake.client.time.sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr("bfinance.lake.client.compute_jittered_backoff", lambda attempt, base=0.4, cap=2.5: 0.01 * (attempt + 1))
+
+    lc = LakeClient(lake_dir=None, lake_url="https://example.invalid/lake", circuit_breaker=breaker)
+    try:
+        with patch.object(lc._http, "get", side_effect=[httpx.Response(503), httpx.Response(503)]):
+            with pytest.raises(CircuitBreakerOpenError):
+                lc._http_get_with_retry("https://cdn.invalid/pack.parquet", max_retries=3)
+        assert sleeps == [0.01, 0.02]
+        assert breaker.snapshot()["cdn.invalid"]["state"] == "open"
+    finally:
+        lc.close()

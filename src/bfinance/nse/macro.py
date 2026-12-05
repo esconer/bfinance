@@ -130,7 +130,12 @@ from bfinance.utils.exceptions import (
     TickerNotFoundError,
     UpstreamServiceError,
 )
-from bfinance.utils.http import LoopClientPool, is_html_holiday_payload
+from bfinance.utils.http import (
+    HostCircuitBreaker,
+    LoopClientPool,
+    compute_jittered_backoff,
+    is_html_holiday_payload,
+)
 from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
@@ -999,11 +1004,13 @@ class HttpSource:
         max_retries: int = 3,
         proxy: str | None = None,
         min_request_interval_ms: float = 250.0,
+        circuit_breaker: HostCircuitBreaker | None = None,
     ) -> None:
         self.timeout = timeout
         self.max_retries = max(1, int(max_retries))
         self.proxy = proxy or os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY")
         self.min_request_interval_ms = min_request_interval_ms
+        self.circuit_breaker = circuit_breaker
         # Retained as a legacy seam; pacing now reserves slots in bfinance.utils.pacing.
         self._last_request_time = 0.0
         self._pool = LoopClientPool(
@@ -1011,6 +1018,7 @@ class HttpSource:
             proxy=self.proxy,
             follow_redirects=True,
             client_factory=lambda **kw: httpx.AsyncClient(**kw),
+            circuit_breaker=circuit_breaker,
         )
 
     async def aclose(self) -> None:
@@ -1036,19 +1044,18 @@ class HttpSource:
         for attempt in range(self.max_retries):
             await self._throttle_pacing(url)
             try:
-                async with self._pool.session() as client:
-                    response = await client.get(url, headers=self._headers())
+                response = await self._pool.get(url, headers=self._headers())
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 last_error = exc
                 if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                    await asyncio.sleep(compute_jittered_backoff(attempt, base=0.5, cap=4.0))
                 continue
 
             if response.status_code == 404:
                 return None
             if response.status_code == 429:
                 if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                    await asyncio.sleep(compute_jittered_backoff(attempt, base=0.5, cap=4.0))
                     continue
                 raise RateLimitExceededError(
                     f"NSE index archive rate limited (HTTP 429) for {url}"
@@ -1058,7 +1065,7 @@ class HttpSource:
                     f"NSE index archive returned HTTP {response.status_code} for {url}"
                 )
                 if attempt < self.max_retries - 1:
-                    await asyncio.sleep(0.5 * (2**attempt))
+                    await asyncio.sleep(compute_jittered_backoff(attempt, base=0.5, cap=4.0))
                 continue
             if response.status_code != 200:
                 raise UpstreamServiceError(

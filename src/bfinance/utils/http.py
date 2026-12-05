@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import threading
 import time
 import weakref
@@ -72,12 +73,14 @@ _HOLIDAY_HTML_MARKERS = (
     "file not found",
     "page not found",
     "not found",
-    "404",
     "does not exist",
     "no data available",
     "no record found",
     "market holiday",
     "exchange holiday",
+)
+_HOLIDAY_404_RE = re.compile(
+    r"(?:<title[^>]*>\s*404\b|<h[1-3][^>]*>\s*404\b|\b404\s*[-:]\s*(?:not found|file|page|resource)|\bhttp\s+404\b)"
 )
 
 # Registry of open pooled clients per event loop so loop teardown closes warm clients
@@ -278,7 +281,9 @@ def is_html_holiday_payload(payload: bytes, content_type: str = "") -> bool:
     sample = payload[:4096].decode("utf-8", errors="ignore").lower()
     if any(marker in sample for marker in _ERROR_OR_WAF_HTML_MARKERS):
         return False
-    return any(marker in sample for marker in _HOLIDAY_HTML_MARKERS)
+    return any(marker in sample for marker in _HOLIDAY_HTML_MARKERS) or bool(
+        _HOLIDAY_404_RE.search(sample)
+    )
 
 
 def _register_loop_client(loop: asyncio.AbstractEventLoop, client: httpx.AsyncClient) -> None:
@@ -342,12 +347,14 @@ class LoopClientPool:
         transport: httpx.AsyncBaseTransport | None = None,
         follow_redirects: bool = True,
         client_factory: Callable[..., httpx.AsyncClient] | None = None,
+        circuit_breaker: HostCircuitBreaker | None = None,
     ) -> None:
         self.timeout = timeout
         self.proxy = proxy
         self.transport = transport
         self.follow_redirects = follow_redirects
         self._client_factory = client_factory
+        self.circuit_breaker = circuit_breaker
         self._sessions: Any = weakref.WeakKeyDictionary()
         self._lock = threading.Lock()
 
@@ -422,3 +429,24 @@ class LoopClientPool:
             yield client
         finally:
             await self._release(client)
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        """Perform GET via a pooled client, enforcing ``circuit_breaker`` when configured."""
+        breaker = self.circuit_breaker
+        if breaker is not None and not breaker.allow_request(url):
+            host = _normalize_host(url)
+            retry_after = breaker.snapshot().get(host, {}).get("retry_after")
+            raise CircuitBreakerOpenError(host, retry_after=retry_after)
+        try:
+            async with self.session() as client:
+                resp = await client.get(url, **kwargs)
+        except (httpx.TimeoutException, httpx.TransportError):
+            if breaker is not None:
+                breaker.record_failure(url)
+            raise
+        if breaker is not None:
+            if resp.status_code == 429 or resp.status_code >= 500:
+                breaker.record_failure(url)
+            else:
+                breaker.record_success(url)
+        return resp

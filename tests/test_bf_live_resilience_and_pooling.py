@@ -19,7 +19,13 @@ from bfinance.nse import bhavcopy as bc
 from bfinance.nse import macro
 from bfinance.trendlyne.client import TrendlyneClient
 from bfinance.utils.exceptions import ParsingError, TickerNotFoundError
-from bfinance.utils.http import LoopClientPool, is_html_holiday_payload, is_html_payload
+from bfinance.utils.http import (
+    CircuitBreakerOpenError,
+    HostCircuitBreaker,
+    LoopClientPool,
+    is_html_holiday_payload,
+    is_html_payload,
+)
 
 BHAVCOPY_FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "bhavcopy"
 MACRO_FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "nse" / "macro"
@@ -398,3 +404,84 @@ def test_sqlite_cache_memory_reopen_after_close_recreates_schema():
     assert cache.get("k2") == {"v": 2}
     assert cache.get("k1") is None
     cache.close()
+
+
+def test_html_holiday_payload_ignores_non_error_404_substrings_and_catches_404_titles():
+    assert is_html_holiday_payload(
+        b"<html><body style='color:#404040'><div id='404'>unexpected markup</div></body></html>",
+        "text/html",
+    ) is False
+    assert is_html_holiday_payload(
+        b"<!DOCTYPE html><html><head><title>404</title></head><body>missing</body></html>",
+        "text/html",
+    ) is True
+    assert is_html_holiday_payload(
+        b"<!DOCTYPE html><html><body><h1>404 - Page unavailable</h1></body></html>",
+        "text/html",
+    ) is True
+
+
+@pytest.mark.asyncio
+async def test_loop_client_pool_and_clients_enforce_opt_in_circuit_breaker():
+    clock = [1000.0]
+    breaker = HostCircuitBreaker(failure_threshold=2, recovery_timeout=10.0, clock=lambda: clock[0])
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return httpx.Response(503, text="unavailable")
+        return httpx.Response(200, text="ok")
+
+    pool = LoopClientPool(
+        transport=httpx.MockTransport(handler),
+        circuit_breaker=breaker,
+    )
+    try:
+        r1 = await pool.get("https://api.example.test/a")
+        r2 = await pool.get("https://api.example.test/b")
+        assert r1.status_code == 503 and r2.status_code == 503
+
+        with pytest.raises(CircuitBreakerOpenError):
+            await pool.get("https://api.example.test/c")
+        assert calls["n"] == 2
+
+        clock[0] += 11.0
+        r3 = await pool.get("https://api.example.test/d")
+        assert r3.status_code == 200
+        assert calls["n"] == 3
+        assert breaker.snapshot()["api.example.test"]["state"] == "closed"
+    finally:
+        await pool.aclose()
+
+
+@pytest.mark.asyncio
+async def test_macro_http_source_and_trendlyne_use_circuit_breaker():
+    breaker = HostCircuitBreaker(failure_threshold=1, recovery_timeout=60.0)
+    src = macro.HttpSource(
+        max_retries=1,
+        min_request_interval_ms=0.0,
+        circuit_breaker=breaker,
+    )
+    src._pool = LoopClientPool(
+        transport=httpx.MockTransport(lambda req: httpx.Response(503, text="err")),
+        circuit_breaker=breaker,
+    )
+    with pytest.raises(Exception):
+        await src.get("https://archives.nseindia.com/content/indices/ind_close_all_01012026.csv")
+    with pytest.raises(CircuitBreakerOpenError):
+        await src.get("https://archives.nseindia.com/content/indices/ind_close_all_02012026.csv")
+    await src.aclose()
+
+    tl_breaker = HostCircuitBreaker(failure_threshold=1, recovery_timeout=60.0)
+    tl = TrendlyneClient(
+        max_retries=1,
+        min_request_interval_ms=0.0,
+        transport=httpx.MockTransport(lambda req: httpx.Response(503, text="err")),
+        circuit_breaker=tl_breaker,
+    )
+    with pytest.raises(Exception):
+        await tl._send("/equity/sitemap.xml")
+    with pytest.raises(CircuitBreakerOpenError):
+        await tl._send("/equity/sitemap.xml")
+    await tl.aclose()

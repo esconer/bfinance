@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import random
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Any, AsyncIterator, Union
@@ -29,7 +28,7 @@ from bfinance.utils.exceptions import (
     TickerNotFoundError,
     UpstreamServiceError,
 )
-from bfinance.utils.http import LoopClientPool
+from bfinance.utils.http import LoopClientPool, compute_jittered_backoff
 from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
@@ -173,11 +172,11 @@ class UpstoxClient:
                     except (httpx.TimeoutException, httpx.TransportError) as exc:
                         last_exc = exc
                         if attempt < self.max_retries - 1:
-                            await asyncio.sleep(min(0.5 * (2**attempt), 4.0) + random.uniform(0.0, 0.25))
+                            await asyncio.sleep(compute_jittered_backoff(attempt, base=0.5, cap=4.0))
                             continue
                         raise UpstreamServiceError(f"Upstox V3 transport error for {symbol}: {exc}") from exc
                     if 500 <= resp.status_code <= 599 and attempt < self.max_retries - 1:
-                        await asyncio.sleep(min(0.5 * (2**attempt), 4.0) + random.uniform(0.0, 0.25))
+                        await asyncio.sleep(compute_jittered_backoff(attempt, base=0.5, cap=4.0))
                         continue
                     break
                 if resp is None:
