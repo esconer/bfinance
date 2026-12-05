@@ -62,12 +62,17 @@ exports/
 .scratch/
 
 # Agent Customizations & Local Rules
+.agent/
 .agents/
 .claude/
 .clinerules/
+.cursor/
 .gemini/
 .github/copilot-instructions.md
+.gortex/
+.opencode/
 .rules
+.windsurf/
 AGENTS.md
 CLAUDE.md
 GEMINI.md
