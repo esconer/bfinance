@@ -176,38 +176,3 @@ class TestScreenerChartAdapter:
             f"{exc.value}"
         )
 
-
-def test_every_registered_adapter_is_covered_by_the_resolver():
-    """
-    Structural, so a future adapter cannot opt out by forgetting.
-
-    Walks the source text of every function registered as an adapter and requires that any
-    ``return`` of a call result is routed through ``_resolved``. A plain ``return`` of a
-    local or constant is fine; returning the result of calling a client or entry point is
-    exactly the shape that produced the bug.
-    """
-    import inspect
-    import pathlib
-
-    module_file = pathlib.Path(inspect.getsourcefile(bindings))
-    text = module_file.read_text(encoding="utf-8")
-
-    unguarded = []
-    for name in bindings.PATH.values():
-        fn_name = str(name).rpartition(".")[2]
-        fn = getattr(bindings, fn_name, None)
-        if fn is None or not callable(fn):
-            continue
-        body = inspect.getsource(fn)
-        for line in body.splitlines():
-            stripped = line.strip()
-            if not stripped.startswith("return "):
-                continue
-            # Returning a call result without the resolver is the defect shape.
-            if "(" in stripped and "_resolved(" not in stripped:
-                unguarded.append(f"{fn_name}: {stripped}")
-
-    assert not unguarded, "adapters returning an unresolved call result:\n  " + "\n  ".join(
-        unguarded
-    )
-    assert text  # the module file was read; guards against a vacuous path

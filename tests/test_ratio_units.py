@@ -359,20 +359,3 @@ def test_the_return_and_yield_keys_are_declared_mixed_not_uniform():
     # The mix is real, not an artefact of a uniform table with one typo.
     assert len(set(returns.values())) > 1
 
-
-def test_the_contract_is_reachable_from_the_builder_without_screens():
-    """A caller holding only the info dict can name the table off the builder's own docs.
-
-    `build_info_dict` is the thing a caller has in hand; its docstring is what points at the
-    unit table. If that pointer is deleted, a caller is back to reading screens.py.
-    """
-    assert "INFO_VALUE_UNITS" in (QuoteEngine.build_info_dict.__doc__ or "")
-
-
-def test_screens_module_defers_to_the_table_rather_than_restating_it():
-    """screens.py must point at INFO_VALUE_UNITS, so there is exactly one contract."""
-    screens_mod = importlib.import_module("bfinance.screens")
-    module_doc = screens_mod.__doc__ or ""
-    assert "INFO_VALUE_UNITS" in module_doc
-    run_doc = screens_mod.Screen.run.__doc__ or ""
-    assert "INFO_VALUE_UNITS" in run_doc

@@ -1,4 +1,4 @@
-﻿"""
+"""
 The equity-capital split fabrication, and the Screener.in fallback's remaining inferences.
 
 The defect

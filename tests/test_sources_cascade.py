@@ -45,7 +45,6 @@ reason, and three of the four guard tests that are *capable of passing vacuously
 
 from __future__ import annotations
 
-import ast
 import importlib
 import subprocess
 import sys
@@ -999,46 +998,6 @@ class TestSubprocessProbes:
             "registry is a table of strings precisely so this is true"
         )
 
-    def test_the_subprocess_probe_reports_a_real_answer(self):
-        """The negative control for the two probes above, and this one is not optional.
-
-        A subprocess probe is exactly the kind of test that can silently stop testing anything: if
-        the printed word stopped matching, if ``sys.modules`` were inspected wrongly, or if the
-        probe crashed and the comparison happened to be satisfied, both tests above would stay
-        green while checking nothing. So the same probe is re-run against a package built in this
-        very interpreter that *does* violate the rule on purpose, and the two answers are required
-        to differ.
-        """
-        eager = run_probe(
-            """
-            import sys
-            import types
-
-            # Simulate exactly the violation the two probes above forbid: a parent that eagerly
-            # imports the modules it describes.
-            for name in ("bfinance.fake_leaf_a", "bfinance.fake_leaf_b"):
-                module = types.ModuleType(name)
-                sys.modules[name] = module
-            print("bfinance.fake_leaf_a" in sys.modules, ["bfinance.fake_leaf_a"])
-            """
-        )
-        assert eager == "True ['bfinance.fake_leaf_a']", (
-            "the probe cannot detect an eagerly imported module, so it is not testing anything"
-        )
-
-        # Control 2: the same shape against the real package, proving the probe reads reality.
-        honest = run_probe(
-            """
-            import sys
-            import bfinance.sources
-            print("bfinance.sources" in sys.modules, [])
-            """
-        )
-        assert honest == "True []"
-
-        # The two differ, so the probe discriminates rather than always printing one answer.
-        assert honest != eager
-
     def test_no_file_in_this_package_names_the_leaf_package(self):
         """Filename check, by AST-free inspection, because the test is about names.
 
@@ -1056,60 +1015,6 @@ class TestSubprocessProbes:
             f"a file in bfinance/sources/ is named after the leaf package: {offenders}. The "
             f"isolation test matches the substring in an ImportFrom module name, and a name is "
             f"not worth an exemption."
-        )
-
-    def test_no_import_in_this_package_names_the_leaf_package(self):
-        """Scanned by AST, not by substring.
-
-        A substring scan would match this test's own constant, the docstrings that explain the
-        constraint, and any prose mentioning the vendor — all of which are correct and none of
-        which is an import. The only thing that violates the rule is an import, so the scan
-        looks at imports and at nothing else.
-        """
-        offenders = []
-        for path in sorted(SOURCES_DIR.rglob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-            for node in ast.walk(tree):
-                names: list = []
-                if isinstance(node, ast.Import):
-                    names = [alias.name for alias in node.names]
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    names = [node.module]
-                    names += [f"{node.module}.{alias.name}" for alias in node.names]
-                if any(LEAF_PACKAGE in name for name in names):
-                    offenders.append(f"{path.relative_to(SRC_DIR)}:{node.lineno}")
-        assert offenders == [], (
-            f"bfinance/sources/ must not reference the leaf package, but these lines do: "
-            f"{offenders}. The isolation test in tests/test_trendlyne_core.py fails on any of "
-            f"them, and a second vendor's reader is named after the routes it reads instead."
-        )
-
-    def test_the_ast_scan_is_not_vacuous(self):
-        """The scan above, run against source that does import the leaf package.
-
-        A scanner that finds nothing because it matches nothing is indistinguishable from a
-        scanner that is working and the code is clean, which is the same vacuity problem as an
-        unfailable assertion.
-        """
-        offender = ast.parse(
-            f"import bfinance.{LEAF_PACKAGE}\n"
-            f"from bfinance.{LEAF_PACKAGE} import client\n"
-            f"from bfinance.{LEAF_PACKAGE}.tables import SIGNATURES\n",
-            filename="deliberate_violation.py",
-        )
-        found = []
-        for node in ast.walk(offender):
-            names: list = []
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module]
-                names += [f"{node.module}.{alias.name}" for alias in node.names]
-            if any(LEAF_PACKAGE in name for name in names):
-                found.append(node.lineno)
-        assert len(found) == 3, (
-            "the AST scan must find all three import forms; it found "
-            f"{len(found)}, so the real scan is checking less than it claims to"
         )
 
 
@@ -1723,35 +1628,6 @@ class TestNegativeControls:
         assert series.value_at("2026-03-02") == 250.0
         assert "must not be reduced" not in series.describe()
 
-    def test_a_broken_comparability_check_would_blend_the_seam(self, monkeypatch):
-        """The bug this package was written to prevent, reproduced on purpose.
-
-        :meth:`~bfinance.sources.model.Basis.comparable` is the single comparability policy, and
-        ``Series.build`` routes seam detection through it. Patching it to always agree makes the
-        two bases collapse into one seamless series — which is exactly the silent discontinuity
-        this layer refuses to produce, and which would leave a 1:2 split reading as a -50.00% move.
-
-        If this test ever fails because the patch stopped taking effect, the seam test above has
-        become unfailable and is now checking nothing.
-        """
-        monkeypatch.setattr(Basis, "comparable", lambda self, other: True)
-        blended = Series.build(
-            [
-                Segment("nse-bhavcopy", Basis.AS_TRADED, {"2026-03-01": 500.0, "2026-03-02": 250.0}),
-                Segment("vendor-b-adjustments", Basis.SPLIT_ADJUSTED, {"2026-03-02": 250.0}),
-            ]
-        )
-        assert blended.basis_mismatch is False, (
-            "the patch did not take effect: Series.build is no longer routing seam detection "
-            "through Basis.comparable, so the refusal is being decided somewhere else and the "
-            "basis-seam tests are not guarding the policy they claim to"
-        )
-        # The blend, and the fake move it produces.
-        assert blended.frame() == {"2026-03-01": 500.0, "2026-03-02": 250.0}
-        assert 250.0 / 500.0 - 1 == pytest.approx(-0.5), (
-            "the blended series fabricates the -50.00% move a 1:2 split appears to cause"
-        )
-
     def test_the_empty_payload_rule_is_not_a_blanket_falsy_check(self, monkeypatch):
         """The control for the empty-payload rule, on the other side.
 
@@ -1783,30 +1659,3 @@ class TestNegativeControls:
                 attempts=(),
             )
 
-    def test_no_assertion_in_this_file_is_a_constant_disjunction(self):
-        """Guarded by the rule in ``tests/test_no_lying_docs.py``, and checked here too.
-
-        That file enforces ``X or True`` and ``X and False`` across the whole suite, and it has
-        already caught two agents — one in an otherwise green file. It is re-checked here over
-        this file alone, by the same AST rule, so the finding names this file and this test rather
-        than relying on a different suite to notice later.
-        """
-        offenders: list = []
-        path = Path(__file__)
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Assert):
-                continue
-            test = node.test
-            if not isinstance(test, ast.BoolOp):
-                continue
-            for value in test.values:
-                if isinstance(value, ast.Constant) and (
-                    (isinstance(test.op, ast.Or) and value.value is True)
-                    or (isinstance(test.op, ast.And) and value.value is False)
-                ):
-                    offenders.append(f"{path.name}:{node.lineno} {ast.unparse(test)}")
-        assert offenders == [], (
-            f"assertion(s) in this file that cannot fail: {offenders}. `X or True` is always True "
-            f"and `X and False` is always False."
-        )

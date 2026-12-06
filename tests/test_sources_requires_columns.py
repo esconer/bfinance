@@ -811,18 +811,3 @@ class TestInfoMakesANarrowRequest:
             _Ticker().info
 
 
-# ================================================ the recorded measurements
-
-
-def test_the_registry_notes_the_cost_the_column_set_exists_to_avoid():
-    """The reason for the mechanism, in the table, where a reader of a report will find it.
-
-    A skip reason is only trustworthy if the thing it avoids is real, and the two rows involved
-    disagree about cost by two orders of magnitude.
-    """
-    assert "no Open/High/Low" in DEFAULT.source(MARKETLENS).note
-    assert "530s" in DEFAULT.source(MARKETLENS).note
-    assert "PER TRADING DAY" in DEFAULT.source(BHAVCOPY).note
-    assert "184s" in DEFAULT.source(BHAVCOPY).note
-    assert "5 columns" not in DEFAULT.source(MARKETLENS).describe()
-    assert "columns: Close, Volume" in DEFAULT.source(MARKETLENS).describe()

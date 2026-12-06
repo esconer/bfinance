@@ -28,7 +28,7 @@ from bfinance.utils.exceptions import (
     TickerNotFoundError,
     UpstreamServiceError,
 )
-from bfinance.utils.http import LoopClientPool, compute_jittered_backoff
+from bfinance.utils.http import HostCircuitBreaker, LoopClientPool, compute_jittered_backoff
 from bfinance.utils.pacing import pace_host_async
 
 logger = logging.getLogger("bfinance")
@@ -113,22 +113,28 @@ class UpstoxClient:
         proxy: str | None = None,
         token: str | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        circuit_breaker: HostCircuitBreaker | None = None,
     ) -> None:
         self.timeout = timeout
         self.min_request_interval_ms = min_request_interval_ms
         self.max_retries = max(1, int(max_retries))
         self.token = token if token is not None else os.environ.get("UPSTOX_ACCESS_TOKEN")
         self._transport = transport
-        self._pool = LoopClientPool(timeout=timeout, proxy=proxy)
+        self.circuit_breaker = circuit_breaker
+        self._pool = LoopClientPool(
+            timeout=timeout,
+            proxy=proxy,
+            transport=transport,
+            circuit_breaker=circuit_breaker,
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[httpx.AsyncClient]:
-        if self._transport is not None:
-            async with httpx.AsyncClient(timeout=self.timeout, transport=self._transport) as client:
-                yield client
-        else:
-            async with self._pool.session() as client:
-                yield client
+        async with self._pool.session() as client:
+            yield client
 
     def _headers(self) -> dict[str, str]:
         headers = {"Accept": "application/json"}
@@ -156,7 +162,7 @@ class UpstoxClient:
         frames: list[pd.DataFrame] = []
         cur_start = start_dt
         headers = self._headers()
-        async with self._session() as client:
+        async with self._session():
             while cur_start <= end_dt:
                 win_end = min(end_dt, date(cur_start.year + _MAX_WINDOW_YEARS - 1, 12, 31))
                 url = (
@@ -168,7 +174,7 @@ class UpstoxClient:
                 for attempt in range(self.max_retries):
                     await pace_host_async(BASE_URL, self.min_request_interval_ms)
                     try:
-                        resp = await client.get(url, headers=headers)
+                        resp = await self._pool.get(url, headers=headers)
                     except (httpx.TimeoutException, httpx.TransportError) as exc:
                         last_exc = exc
                         if attempt < self.max_retries - 1:

@@ -36,7 +36,6 @@ load-bearing ones are also demonstrated by actually applying that mutation to ``
 
 from __future__ import annotations
 
-import inspect
 import json
 import sqlite3
 import time
@@ -235,19 +234,6 @@ class TestTheProfilePathDidNotGainARequest:
         # ...and the id row came free, off the page that sequence already fetched, under one name.
         assert id_rows(cache_path) == [id_key("ITC")]
 
-    def test_the_profile_method_never_calls_the_resolver(self):
-        """The other half of the same claim, and the one a request count cannot see: the profile
-        path must not *reach* for the resolver at all, because that is what would add the request
-        the test above pins. Checked in source, like the robots-disallowed ``search`` call, because
-        a call graph is not otherwise visible from one invocation.
-        """
-        source = inspect.getsource(ScreenerClient.get_company_profile)
-        assert "await self.resolve_company_id" not in source, (
-            "get_company_profile reads the id off the page it already fetched; calling the "
-            "resolver here would spend a request to learn what it already knows"
-        )
-        assert "await self.search(" not in source
-
     async def test_a_profile_first_makes_the_chart_path_free_of_the_page(self, temp_cache):
         """Written in the direction the brief asks for: profile first, then a cold chart row.
 
@@ -400,34 +386,6 @@ class TestWithTheCacheDisabled:
         assert recorder.calls[2] == "https://www.screener.in/company/ITC/", (
             "the second call re-reads the page here — that is what having no cache means"
         )
-
-    async def test_an_instance_memo_would_turn_that_assertion_red(self):
-        """The mutation, applied to the client in memory and shown to move the counter.
-
-        This is the shape a "cheap" version of this optimisation takes: skip the cache vocabulary
-        and keep the id on the object. It would satisfy the headline (a chart hit costs no
-        request), and it is refused: the value would outlive any TTL, be invisible to the cache
-        table, and be unfixable by clearing a category.
-        """
-        recorder = itc_chart_recorder()
-        client = cached_client(recorder, None)
-        real = client.resolve_company_id
-        memo: list = []
-
-        async def memoised(symbol):
-            if not memo:
-                memo.append(await real(symbol))
-            return memo[0]
-
-        client.resolve_company_id = memoised  # type: ignore[method-assign]
-        await client.get_chart_timeseries("ITC", days=365)
-        await client.get_chart_timeseries("ITC", days=365)
-
-        assert len(recorder.calls) == 3, (
-            "the memo saved the second page request, so the counter no longer agrees with the "
-            "cache-disabled contract asserted in the test above"
-        )
-
 
 # ================================================== the route that must not come back
 

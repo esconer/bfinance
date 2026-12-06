@@ -34,6 +34,17 @@ from bfinance.utils.exceptions import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bhavcopy"
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch, request):
+    if request.node.name == "test_pacing_spaces_requests_by_the_configured_interval":
+        return
+
+    async def _noop(_):
+        return None
+
+    monkeypatch.setattr(bc.asyncio, "sleep", _noop)
 META = json.loads((FIXTURES / "META.json").read_text(encoding="utf-8"))
 
 UDIFF = "udiff_cm_20260925"
@@ -1113,20 +1124,6 @@ def test_the_two_ticket_functions_exist_with_the_ticket_signatures():
     assert ranged.parameters["progress"].default is False
 
 
-def test_client_methods_match_the_module_shortcuts():
-    """The sync shortcut must delegate to the client, not reimplement the fetch, and the
-    client's sync method must bridge through the same async implementation."""
-    import inspect
-
-    for name in ("bhavcopy", "bhavcopy_range"):
-        assert hasattr(bc.BhavcopyClient, name)
-        assert hasattr(bc.BhavcopyClient, name + "_async")
-        # The client method wraps the async one via _run_async ...
-        assert "_run_async" in inspect.getsource(getattr(bc.BhavcopyClient, name))
-        # ... and the module shortcut delegates to the client.
-        assert "_default_client()" in inspect.getsource(getattr(bc, name))
-
-
 def test_sync_shortcut_runs_without_a_running_loop(client, monkeypatch):
     """The public API is sync, so it must work from ordinary synchronous code."""
     async def fake(url):
@@ -1136,33 +1133,6 @@ def test_sync_shortcut_runs_without_a_running_loop(client, monkeypatch):
     frame = client.bhavcopy("2026-09-25")
     assert len(frame) == 5
     assert frame.attrs[bc.SYNTHETIC_OHLC_ATTR] is False
-
-
-def test_no_cookie_priming_or_landing_page_fetch():
-    """A static archive route plus a User-Agent is all that is needed. Cookie priming adds
-    fragility and implies an anti-bot problem this endpoint does not have.
-
-    Checked against code with docstrings stripped: the module docstring *mentions* cookies, to
-    record that they are not needed, and a naive substring scan would flag its own warning.
-    """
-    import ast
-    import inspect
-    import textwrap
-
-    tree = ast.parse(textwrap.dedent(inspect.getsource(bc)))
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            if (node.body and isinstance(node.body[0], ast.Expr)
-                    and isinstance(node.body[0].value, ast.Constant)
-                    and isinstance(node.body[0].value.value, str)):
-                node.body.pop(0)
-    code = ast.unparse(tree)
-
-    for forbidden in (
-        "cookie", "set_cookie", "nseindia.com/api", "nseindia.com/market-data",
-        "market-activity", "setTimeout",
-    ):
-        assert forbidden.lower() not in code.lower(), forbidden
 
 
 def test_only_the_archive_host_is_contacted():

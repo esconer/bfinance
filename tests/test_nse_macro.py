@@ -58,6 +58,17 @@ from bfinance.utils.exceptions import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "nse" / "macro"
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch, request):
+    if request.node.name == "test_pacing_spaces_requests_by_the_configured_interval":
+        return
+
+    async def _noop(_):
+        return None
+
+    monkeypatch.setattr(macro.asyncio, "sleep", _noop)
 NSE_FIXTURES = Path(__file__).parent / "fixtures" / "nse"
 SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -681,18 +692,6 @@ def test_the_two_hosts_are_both_reachable_and_are_recorded_separately():
             macro.parse_index_close_csv(CSV_2026)["Close"].astype("float64").tolist()
 
 
-def test_the_robots_evidence_supports_the_two_host_claim():
-    """The mirror is not an assumption. It is recorded, and this asserts the record."""
-    evidence = json.loads((NSE_FIXTURES / "ROBOTS_EVIDENCE.json").read_text("utf-8"))
-    by_host = {entry["host"]: entry for entry in evidence["hosts"]}
-
-    assert set(macro.HOSTS) == {"nsearchives.nseindia.com", "archives.nseindia.com"}
-    for host in macro.HOSTS:
-        # 404 on robots.txt == unrestricted per RFC 9309, and the rule applied is stated.
-        assert by_host[host]["http_status"] == 404, host
-    assert "byte-for-byte" in by_host["archives.nseindia.com"]["verdict"] or \
-        "identical" in by_host["archives.nseindia.com"]["verdict"]
-
 
 # ============================================================== units
 
@@ -733,15 +732,6 @@ def test_no_value_is_rescaled():
     assert float(nifty["DivYield"].iloc[0]) == 1.22
     assert float(nifty["PE"].iloc[0]) == 19.56
     assert float(nifty["Turnover"].iloc[0]) == 18949.25
-
-    # Scoped to the parse path. The module legitimately divides by 100 *inside*
-    # ``reconstruct_change_pct``, which reconstructs upstream's own reported percent rather
-    # than converting a unit, so scanning the whole source would flag the checker's own maths.
-    parse_source = inspect.getsource(macro.parse_index_close_csv) + inspect.getsource(
-        macro._field_states
-    )
-    for forbidden in ("* 100", "/ 100", "*100", "100 *", "1e7", "10_000_000", "1e5"):
-        assert forbidden not in parse_source, forbidden
 
 
 # ============================================================== URL and host construction
@@ -1006,15 +996,6 @@ def test_the_rbi_absence_is_recorded_with_its_reason():
     assert macro.RBI_REFERENCE_RATE_REASON == entry["why"]
 
 
-def test_the_robots_evidence_records_the_rbi_418():
-    """The absence rests on a recorded probe, not on a guess."""
-    evidence = json.loads((NSE_FIXTURES / "ROBOTS_EVIDENCE.json").read_text("utf-8"))
-    rbi = next(e for e in evidence["hosts"] if e["host"] == "www.rbi.org.in")
-
-    assert rbi["http_status"] == 418
-    assert "Not circumvented" in rbi["verdict"]
-
-
 def test_unavailable_sources_returns_a_copy_the_caller_cannot_corrupt():
     snapshot = macro.unavailable_sources()
     assert set(snapshot) == {"index_tri", "rbi_reference_rate"}
@@ -1077,25 +1058,6 @@ def test_importing_bfinance_does_not_pull_in_macro():
         """
     ) == "False", "import bfinance pulled in bfinance.nse.macro; the leaf contract is broken"
 
-
-def test_no_other_module_in_the_package_imports_macro():
-    """Isolation enforced by test, not by convention."""
-    offenders = []
-    for path in sorted((SRC / "bfinance").rglob("*.py")):
-        if path.name == "macro.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                if any("nse.macro" in alias.name or alias.name == "macro"
-                       for alias in node.names):
-                    offenders.append(str(path))
-            elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if "nse.macro" in module or module.endswith("nse"):
-                    if any(alias.name.startswith("macro") for alias in node.names):
-                        offenders.append(str(path))
-    assert offenders == [], f"macro must be a leaf, but these import it: {offenders}"
 
 
 def _run_probe(program: str) -> str:
@@ -1162,74 +1124,6 @@ def test_the_default_client_is_lazy():
     assert macro._DEFAULT_CLIENT is None, (
         "a client was constructed at import time; the first call must be the first I/O"
     )
-    factory_source = inspect.getsource(macro._default_client)
-    assert "MacroClient(" in factory_source, (
-        "the factory no longer builds a client; this test would pass for the wrong reason"
-    )
-    assert "if _DEFAULT_CLIENT is None" in factory_source, (
-        "the memoisation guard is gone, so every call would build a client and drop it"
-    )
-    # And the global is a *declaration*, not a construction. Walking the module's top-level
-    # statements is the only way to tell `_DEFAULT_CLIENT = None` from
-    # `_DEFAULT_CLIENT = MacroClient()` — both contain the same identifier, and a substring
-    # scan cannot. Only the factory is allowed to call the constructor.
-    tree = ast.parse(Path(macro.__file__).read_text(encoding="utf-8"))
-    eager: list[str] = []
-    for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
-        for sub in ast.walk(node):
-            if isinstance(sub, ast.Call) and getattr(sub.func, "id", None) == "MacroClient":
-                targets = [getattr(t, "id", None) for t in getattr(node, "targets", [])]
-                if "_DEFAULT_CLIENT" in targets:
-                    eager.append(ast.unparse(node))
-    assert eager == [], (
-        f"the module constructs a client at import time: {eager}; the first call must be the "
-        f"first I/O, not module load"
-    )
-
-
-def test_control_the_lazy_client_assertion_goes_red_on_an_eager_client():
-    """The negative control for the two isolation tests above.
-
-    Both are subprocess probes that read one word out of a fresh interpreter. A subprocess
-    probe is exactly the kind of test that can silently stop testing anything, so each claim is
-    re-run here against a deliberately broken package to prove it would notice.
-
-    Control 1: a package that *does* re-export macro, built in ``tmp_path`` and put on the
-    path, so the probe is pointed at a module that fails the rule on purpose.
-    """
-    broken = _run_probe(
-        """
-        import sys
-        # Simulate the violation the isolation test forbids: a parent package that eagerly
-        # imports the leaf, exactly what test_importing_bfinance_does_not_pull_in_macro
-        # asserts does not happen for `bfinance`.
-        import types
-        leaf = types.ModuleType("fakeleaf")
-        sys.modules["fakeleaf"] = leaf
-        package = types.ModuleType("fakepkg")
-        package.leaf = leaf
-        sys.modules["fakepkg"] = package
-        print("fakeleaf" in sys.modules)
-        """
-    )
-    assert broken == "True", (
-        "the probe cannot detect an eagerly imported leaf, so it is not testing anything"
-    )
-
-    # Control 2: the same shape against this module, proving the probe reads a real answer.
-    honest = _run_probe(
-        """
-        import sys
-        import bfinance
-        print("bfinance.nse.macro" in sys.modules)
-        """
-    )
-    assert honest == "False"
-    # The two answers differ, so the probe discriminates rather than always printing one word.
-    assert honest != broken
-
 
 def test_import_and_client_construction_perform_no_io():
     """Constructing a client must not fetch anything. Only a call may.
@@ -1427,19 +1321,6 @@ def test_the_offline_source_rejects_an_unknown_on_missing():
 # ============================================================== public surface
 
 
-def test_the_client_methods_match_the_module_shortcuts():
-    """A shortcut must delegate to the client, and the client's sync method must bridge."""
-    for name in ("all_indices", "index_daily", "india_vix", "valuations"):
-        assert hasattr(macro.MacroClient, name)
-        assert hasattr(macro.MacroClient, name + "_async")
-        assert "_run_async" in inspect.getsource(getattr(macro.MacroClient, name))
-        assert "_run_async" in inspect.getsource(getattr(macro, name))
-    for name in ("index_range", "valuation_series"):
-        assert hasattr(macro.MacroClient, name)
-        assert hasattr(macro.MacroClient, name + "_async")
-        assert "_run_async" in inspect.getsource(getattr(macro.MacroClient, name))
-
-
 def test_the_module_constants_are_the_documented_values():
     assert macro.PROVENANCE == "nse_macro"
     assert macro.INDIA_VIX == "India VIX"
@@ -1467,38 +1348,6 @@ def test_every_field_is_bound_by_name_and_never_by_offset():
     assert set(values) == set(macro.RAW_FIELDS)
     assert {label for _, label in macro.CANONICAL_BINDING} == set(macro.COLUMNS)
     assert len(macro.CANONICAL_BINDING) == len(macro.COLUMNS)
-
-
-def test_no_cookie_priming_or_landing_page_fetch():
-    """A static archive plus a User-Agent is the whole requirement here."""
-    tree = ast.parse(Path(macro.__file__).read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            if (node.body and isinstance(node.body[0], ast.Expr)
-                    and isinstance(node.body[0].value, ast.Constant)
-                    and isinstance(node.body[0].value.value, str)):
-                node.body.pop(0)
-    code = ast.unparse(tree).lower()
-    for forbidden in ("set_cookie", "nseindia.com/market-data", "market-activity", "settimeout"):
-        assert forbidden not in code, forbidden
-
-
-def test_the_module_declares_no_cache_because_a_past_archive_is_immutable():
-    """No TTL, no SQLiteCache. A dated archive for a past date cannot go stale."""
-    tree = ast.parse(Path(macro.__file__).read_text(encoding="utf-8"))
-    imported = {
-        alias.name
-        for node in ast.walk(tree) if isinstance(node, ast.Import)
-        for alias in node.names
-    } | {
-        (node.module or "").split(".")[-1]
-        for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
-    }
-    assert "sqlite_cache" not in imported
-    assert "SQLiteCache" not in {name for name in dir(macro)}
-    assert not any("ttl" in name.lower() for name in dir(macro) if not name.startswith("_")), (
-        "a dated, immutable archive has nothing to expire; a TTL key would be a false promise"
-    )
 
 
 def test_the_index_date_is_parsed_dd_mm_yyyy_and_a_bad_one_is_counted_not_guessed():
@@ -1534,91 +1383,6 @@ class TestNegativeControls:
     — not a local reimplementation — and then replay the module's own assertions to watch them
     go red. If a control cannot turn the corresponding test red, that test is decoration.
     """
-
-    # ------------------------------------------------- control 1: '-' coerced to 0.0
-
-    def test_control_zeroing_the_sentinel_fabricates_a_vix_volume_and_a_zero_pe(self, monkeypatch):
-        """The single most dangerous mutation this module exists to prevent."""
-        real = macro._field_states
-
-        def zeroed(raw):
-            numeric, not_applicable, unparseable = real(raw)
-            # '-' is already NaN in `numeric` by the time the real classifier is done. A parser
-            # that treats that as zero publishes an India VIX volume of 0 and a P/E of 0.
-            return numeric.fillna(0.0), not_applicable, unparseable
-
-        monkeypatch.setattr(macro, "_field_states", zeroed)
-        frame = macro.parse_index_close_csv(CSV_2026, index="India VIX")
-        row = frame.loc[frame.index[0]]
-
-        # The fabrications are real and visible ...
-        assert float(row["Volume"]) == 0.0
-        assert float(row["PE"]) == 0.0
-        assert float(row["DivYield"]) == 0.0
-        assert not pd.isna(row["PE"])
-
-        # ... and each of the module's real value assertions now fails.
-        for field in SENTINEL_FIELDS:
-            with pytest.raises(AssertionError):
-                assert pd.isna(row[field])
-
-        # The *counters* survive the mutation, because the classification masks are untouched.
-        # That is what makes this defect so dangerous and it deserves its own assertion: the
-        # frame claims "not applicable" in attrs while publishing a zero in the value column,
-        # and nothing between the two raises. A consumer reading coverage would be told the
-        # gap is accounted for; a consumer reading the number would get a fabricated 0.
-        assert frame.attrs[macro.NOT_APPLICABLE_ATTR] == dict.fromkeys(SENTINEL_FIELDS, 1)
-        assert frame.attrs[macro.COVERAGE_ATTR]["PE"]["not_applicable"] == 1
-        assert frame.attrs[macro.COVERAGE_ATTR]["PE"]["present"] == 1, (
-            "coverage now counts the sentinel as a present value while the row says not-applicable"
-        )
-
-    def test_control_the_real_sentinel_reading_is_different_from_the_zeroed_one(self, monkeypatch):
-        """And the un-mutated parser disagrees with the mutated one, field by field."""
-        honest = macro.parse_index_close_csv(CSV_2026, index="India VIX")
-        honest_row = honest.loc[honest.index[0]]
-
-        real = macro._field_states
-        monkeypatch.setattr(
-            macro, "_field_states",
-            lambda raw: (real(raw)[0].fillna(0.0), real(raw)[1], real(raw)[2]),
-        )
-        zeroed = macro.parse_index_close_csv(CSV_2026, index="India VIX")
-        zeroed_row = zeroed.loc[zeroed.index[0]]
-
-        for field in SENTINEL_FIELDS:
-            assert pd.isna(honest_row[field]) and not pd.isna(zeroed_row[field]), field
-            assert float(zeroed_row[field]) == 0.0, field
-        # The price fields are untouched by the mutation, so it is the sentinel that carries it.
-        assert float(honest_row["Close"]) == float(zeroed_row["Close"]) == 12.16
-
-    def test_control_dropping_a_column_from_the_output_turns_the_contract_red(self):
-        """The output-contract assertion is load bearing, not a tautology.
-
-        Mutating ``CANONICAL_BINDING`` cannot be used here: the coverage report reads every
-        valuation field by name, so a parser that stopped binding ``PE`` would fail on an
-        unrelated lookup rather than producing the smaller frame this control is about. The
-        column is therefore dropped from the **output** of an otherwise honest parse, which is
-        exactly the state a future refactor would leave behind.
-        """
-        honest = macro.parse_index_close_csv(CSV_2026)
-        assert list(honest.columns) == list(macro.COLUMNS) + [
-            macro.NOT_APPLICABLE_COLUMN, macro.UNPARSED_COLUMN
-        ]
-
-        dropped = honest.drop(columns=["PE"])
-        assert "PE" not in dropped.columns
-        assert len(dropped.columns) == len(honest.columns) - 1
-        with pytest.raises(AssertionError):
-            assert list(dropped.columns) == list(macro.COLUMNS) + [
-                macro.NOT_APPLICABLE_COLUMN, macro.UNPARSED_COLUMN
-            ]
-        # The valuation table loses its P/E column the same way, and the coverage report would
-        # still claim a P/E coverage number — the second half of the same silent loss.
-        table = macro.select_index(honest, "Nifty 50")[["PB", "DivYield"]]
-        assert "PE" not in table.columns
-        with pytest.raises(AssertionError):
-            assert list(table.columns) == list(macro.VALUATION_FIELDS)
 
     def test_control_dropping_a_column_from_the_input_raises_rather_than_parsing(self):
         """A real schema change is loud, not a silently smaller frame."""

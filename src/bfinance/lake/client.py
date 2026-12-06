@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -25,10 +26,15 @@ import time
 import warnings
 import zlib
 from collections import OrderedDict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any, Literal, Sequence, Union
+from types import TracebackType
+from typing import TYPE_CHECKING, Any, Literal
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 import httpx
 import numpy as np
@@ -66,6 +72,10 @@ _C_INDEX = "Index"
 _C_TRI = "TRI"
 _C_TRICLOSE = "TRIClose"
 _C_TOTALRETURN = "TotalReturn"
+_C_TOTALRETURNSINDEX = "TotalReturnsIndex"
+_C_TOTAL_RETURN_INDEX = "total_return_index"
+_C_EXDATE = "ExDate"
+_C_DIVIDEND_RS = "DividendPerShareRs"
 _C_DATE = "Date"
 _C_CLOSE = "Close"
 _C_SCHEMECODE = "SchemeCode"
@@ -318,7 +328,7 @@ _FO_INDEX_ALIASES: dict[str, list[str]] = {
 }
 
 
-def _to_naive_ts(value: Union[str, date, pd.Timestamp]) -> pd.Timestamp:
+def _to_naive_ts(value: str | date | pd.Timestamp) -> pd.Timestamp:
     """Convert string, date, or tz-aware/naive Timestamp to a tz-naive normalized Timestamp."""
     ts = pd.Timestamp(value)
     if ts.tzinfo is not None:
@@ -419,7 +429,7 @@ def _sanitize_participant_df(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _seed_actions_for_identity(ident: "LakeIdentity") -> pd.DataFrame:
+def _seed_actions_for_identity(ident: LakeIdentity) -> pd.DataFrame:
     """Return verified pre-2007 split/bonus seed rows matching a resolved LakeIdentity."""
     alias_set = {a.strip().upper() for a in (ident.aliases or ()) if a} | {ident.symbol.strip().upper()}
     bse_code = str(ident.bse_code).strip() if ident.bse_code else None
@@ -785,7 +795,7 @@ class LakeClient:
 
     def __init__(
         self,
-        lake_dir: Union[str, Path] | None = None,
+        lake_dir: str | Path | None = None,
         lake_url: str | None = None,
         token: str | None = None,
         timeout: float = 20.0,
@@ -801,6 +811,7 @@ class LakeClient:
         self._circuit_breaker = circuit_breaker
 
         self._lock = threading.RLock()
+        self._duck_lock = threading.Lock()
         self._duck: Any = None
         self._crosswalk_loaded = False
         self._by_symbol: dict[str, LakeIdentity] = {}
@@ -866,14 +877,19 @@ class LakeClient:
             and (self.lake_dir / "actions" / "nse_corporate_actions.parquet").exists()
         )
 
-    def __enter__(self) -> "LakeClient":
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         self.close()
 
     @staticmethod
-    def resolve_index_alias(symbol: Union[str, int]) -> str | None:
+    def resolve_index_alias(symbol: str | int) -> str | None:
         """Map Yahoo/shorthand Indian index tickers (e.g. '^NSEI') to Lake IndexName, or None."""
         raw = str(symbol or "").strip().upper()
         if not raw:
@@ -882,18 +898,19 @@ class LakeClient:
 
     def close(self) -> None:
         with self._lock:
+            http = self._http_client
+            self._http_client = None
+        with self._duck_lock:
             if self._duck is not None:
                 try:
                     self._duck.close()
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
                 self._duck = None
-            http = self._http_client
-            self._http_client = None
         if http is not None:
             try:
                 http.close()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
 
     def reload(self) -> None:
@@ -922,10 +939,11 @@ class LakeClient:
             self._live_macro_cache_ts = 0.0
             self._live_amfi_aum_cache = None
             self._live_amfi_aum_cache_ts = 0.0
+        with self._duck_lock:
             if self._duck is not None:
                 try:
                     self._duck.close()
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
                 self._duck = None
 
@@ -938,7 +956,7 @@ class LakeClient:
         if manifest_path.exists():
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except Exception:
+            except Exception:  # noqa: BLE001
                 manifest = {}
         pq_files = list(self.lake_dir.rglob("*.parquet")) if self.lake_dir.exists() else []
         size_bytes = sum(p.stat().st_size for p in pq_files if p.exists())
@@ -957,14 +975,24 @@ class LakeClient:
     # ------------------------------------------------------------ Local Crosswalk & Reading
 
     @staticmethod
-    def _read_parquet_safe(path: Path, filters: list | None = None) -> pd.DataFrame:
+    def _read_parquet_safe(
+        path: Path,
+        filters: list | None = None,
+        columns: Sequence[str] | None = None,
+    ) -> pd.DataFrame:
         _require_pyarrow()
         if not path.exists():
             return pd.DataFrame()
-        if filters:
+        cols = list(columns) if columns is not None else None
+        if filters or cols is not None:
             try:
-                return pd.read_parquet(path, filters=filters)
-            except Exception:
+                kwargs: dict[str, Any] = {}
+                if filters:
+                    kwargs["filters"] = filters
+                if cols is not None:
+                    kwargs["columns"] = cols
+                return pd.read_parquet(path, **kwargs)
+            except Exception:  # noqa: BLE001, S110
                 pass
         df = pd.read_parquet(io.BytesIO(path.read_bytes()))
         if filters and not df.empty:
@@ -982,10 +1010,13 @@ class LakeClient:
                 elif op == "in":
                     wanted = {str(v).strip() for v in val}
                     df = df[df[col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip().isin(wanted)]
+        if cols is not None and not df.empty:
+            existing = [c for c in cols if c in df.columns]
+            df = df[existing]
         return df
 
     @staticmethod
-    def _strip_tag(query: Union[str, int]) -> tuple[str, str | None]:
+    def _strip_tag(query: str | int) -> tuple[str, str | None]:
         q = str(query).strip().upper()
         if q.endswith((".BO", ".BSE")):
             return q.rsplit(".", 1)[0].strip(), "BSE"
@@ -1074,7 +1105,7 @@ class LakeClient:
             return
         try:
             rdf = self._read_parquet_safe(renames_p)
-        except Exception:
+        except Exception:  # noqa: BLE001
             return
         if rdf.empty:
             return
@@ -1157,7 +1188,7 @@ class LakeClient:
             if merged.isin:
                 self._by_isin[merged.isin] = merged
 
-    def resolve(self, query: Union[str, int]) -> LakeIdentity:
+    def resolve(self, query: str | int) -> LakeIdentity:
         """Resolve NSE symbol, old alias, 6-digit BSE code, or 12-char ISIN."""
         q, tag_exch = self._strip_tag(query)
         if self.has_local:
@@ -1237,7 +1268,7 @@ class LakeClient:
                     if len(self._cdn_urls) > 256:
                         self._cdn_urls.popitem(last=False)
                     return ""
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
             return gh_url
 
@@ -1257,7 +1288,7 @@ class LakeClient:
                     data = json.loads(local_idx.read_text(encoding="utf-8"))
                     self._remote_index[exch] = data
                     return data
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
             cdn = self._resolve_cdn_url(f"by_ticker__{exch}_index.json")
             if not cdn:
@@ -1270,10 +1301,10 @@ class LakeClient:
                     self._remote_index[exch] = data
                     try:
                         local_idx.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
-                    except Exception:
+                    except Exception:  # noqa: BLE001, S110
                         pass
                     return data
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Remote lake index fetch failed: %s", exc)
             # Do NOT permanently cache None on transient failure so later calls can recover.
             return None
@@ -1300,6 +1331,10 @@ class LakeClient:
                     breaker.record_failure(url)
                 last_exc = exc
                 if attempt < max_retries - 1:
+                    if breaker is not None and not breaker.allow_request(url):
+                        host = _normalize_host(url)
+                        retry_after = breaker.snapshot().get(host, {}).get("retry_after")
+                        raise CircuitBreakerOpenError(host, retry_after=retry_after) from exc
                     time.sleep(compute_jittered_backoff(attempt, base=0.4, cap=2.5))
                     continue
                 raise
@@ -1307,6 +1342,10 @@ class LakeClient:
                 if breaker is not None:
                     breaker.record_failure(url)
                 if attempt < max_retries - 1:
+                    if breaker is not None and not breaker.allow_request(url):
+                        host = _normalize_host(url)
+                        retry_after = breaker.snapshot().get(host, {}).get("retry_after")
+                        raise CircuitBreakerOpenError(host, retry_after=retry_after)
                     time.sleep(compute_jittered_backoff(attempt, base=0.4, cap=2.5))
                     continue
             elif breaker is not None:
@@ -1458,7 +1497,7 @@ class LakeClient:
 
     def corporate_actions(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
         exchange: str | None = None,
         include_non_adjusting: bool = False,
@@ -1500,6 +1539,46 @@ class LakeClient:
         sub = sub[(sub["DividendPerShareRs"] > 0.0) | (sub["ShareMultiplier"] != 1.0)]
         return sub.sort_values("ExDate").reset_index(drop=True)
 
+    def dividend_schedule(
+        self,
+        query: str | int,
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+        exchange: str = "nse",
+    ) -> list[tuple[date, float]]:
+        """Return ascending-sorted ``(ex_date, cash_dividend_inr)`` tuples with positive finite amounts."""
+        s_dt = _to_naive_ts(start).date() if start is not None else None
+        e_dt = _to_naive_ts(end).date() if end is not None else None
+        if s_dt is not None and e_dt is not None and s_dt > e_dt:
+            return []
+
+        act_df = self.corporate_actions(query, exchange=exchange)
+        if act_df is None or act_df.empty:
+            return []
+
+        ex_col = _first_col(act_df, (_C_EXDATE, "ExDate_1", "exDate", "exdate", "Ex_date"))
+        div_col = _first_col(act_df, (_C_DIVIDEND_RS, "dividend_per_share_rs", "Dividends"))
+        if ex_col is None or div_col is None:
+            return []
+
+        ex_dates = _parse_mixed_dates(act_df[ex_col]).dt.normalize()
+        div_vals = pd.to_numeric(act_df[div_col], errors="coerce")
+        div_map: dict[date, float] = {}
+        for dt_val, dv in zip(ex_dates, div_vals):
+            if pd.isna(dt_val) or pd.isna(dv):
+                continue
+            dv_f = float(dv)
+            if not math.isfinite(dv_f) or dv_f <= 0.0:
+                continue
+            ex_d = pd.Timestamp(dt_val).date()
+            if s_dt is not None and ex_d < s_dt:
+                continue
+            if e_dt is not None and ex_d > e_dt:
+                continue
+            div_map[ex_d] = div_map.get(ex_d, 0.0) + dv_f
+        return sorted(div_map.items(), key=lambda pair: pair[0])
+
     def _local_raw_equity(self, ident: LakeIdentity, exchange: str, start_yr: int, end_yr: int) -> pd.DataFrame:
         assert self.lake_dir is not None
         cache_key = (ident.symbol, exchange, start_yr, end_yr)
@@ -1539,10 +1618,10 @@ class LakeClient:
 
     def history(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         exchange: str | None = None,
         mode: PriceMode = "total_return",
     ) -> pd.DataFrame:
@@ -1650,7 +1729,7 @@ class LakeClient:
                 nse_acts = self.dossier(resolved_ident.symbol).get("actions", pd.DataFrame())
                 if not nse_acts.empty:
                     cand_frames.append(self._normalize_actions_frame(nse_acts))
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
 
         extra_post_split = 1.0
@@ -1729,7 +1808,7 @@ class LakeClient:
 
     # ------------------------------------------------------------ Dossier, Fundamentals, MFs, F&O, SQL
 
-    def dossier(self, query: Union[str, int]) -> dict[str, pd.DataFrame]:
+    def dossier(self, query: str | int) -> dict[str, pd.DataFrame]:
         with self._lock:
             ident = self.resolve(query)
             if ident.symbol in self._remote_dossiers:
@@ -1757,7 +1836,7 @@ class LakeClient:
                 self._remote_dossiers.popitem(last=False)
             return res
 
-    def fundamentals(self, query: Union[str, int], *, period_type: str | None = None, as_of: Union[str, date] | None = None) -> pd.DataFrame:
+    def fundamentals(self, query: str | int, *, period_type: str | None = None, as_of: str | date | None = None) -> pd.DataFrame:
         ident = self.resolve(query)
         if self.has_local and self.lake_dir:
             df = self._read_parquet_safe(
@@ -1787,15 +1866,15 @@ class LakeClient:
 
     def financials(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
         period_type: str | None = None,
-        as_of: Union[str, date] | None = None,
+        as_of: str | date | None = None,
     ) -> pd.DataFrame:
         """Ind-AS XBRL quarterly/annual financial statements (alias for :meth:`fundamentals`)."""
         return self.fundamentals(query, period_type=period_type, as_of=as_of)
 
-    def option_expiries(self, query: Union[str, int], *, trade_date: Union[str, date] | None = None) -> tuple[str, ...]:
+    def option_expiries(self, query: str | int, *, trade_date: str | date | None = None) -> tuple[str, ...]:
         chain = self.option_chain(query, trade_date=trade_date)
         if chain.empty or _C_EXPIRYDATE not in chain.columns:
             return ()
@@ -1804,10 +1883,10 @@ class LakeClient:
 
     def option_chain_yfinance(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
-        expiry: Union[str, date] | None = None,
-        trade_date: Union[str, date] | None = None,
+        expiry: str | date | None = None,
+        trade_date: str | date | None = None,
     ):
         """Convert Lake EOD F&O rows into a yfinance OptionChain(calls, puts).
 
@@ -1842,6 +1921,20 @@ class LakeClient:
 
         ident = self.resolve(query)
         exp_str = pd.Timestamp(exp_arg).strftime("%Y%m%d")
+        dt_col = _first_col(raw, (_C_DATE, "TradDt", "TIMESTAMP", "date", "trade_date"))
+        resolved_trade_date: str | None = None
+        if trade_date is not None:
+            resolved_trade_date = str(pd.Timestamp(trade_date).date())
+        elif dt_col is not None:
+            parsed_dts = pd.to_datetime(raw[dt_col], errors="coerce").dropna()
+            if not parsed_dts.empty:
+                resolved_trade_date = str(parsed_dts.max().date())
+        resolved_spot: float | None = None
+        if und_col is not None:
+            und_vals = pd.to_numeric(raw[und_col], errors="coerce").dropna()
+            und_vals = und_vals[np.isfinite(und_vals) & (und_vals > 0.0)]
+            if not und_vals.empty:
+                resolved_spot = float(und_vals.iloc[-1])
 
         def _build_side(side_code: str) -> pd.DataFrame:
             mask = raw[opt_col].astype(str).str.strip().str.upper().isin(
@@ -1876,21 +1969,26 @@ class LakeClient:
             out["contractSize"] = "REGULAR"
             out["currency"] = "INR"
             out = out.sort_values("strike", kind="stable").reset_index(drop=True)
+            out = out[YF_CHAIN_COLUMNS]
             out.attrs["bfinance_provenance"] = "bfinance_lake_fo"
             out.attrs["bfinance_symbol"] = ident.symbol
             out.attrs["bfinance_expiry"] = str(pd.Timestamp(exp_arg).date())
-            return out[YF_CHAIN_COLUMNS]
+            if resolved_trade_date is not None:
+                out.attrs["bfinance_trade_date"] = resolved_trade_date
+            if resolved_spot is not None:
+                out.attrs["bfinance_spot"] = resolved_spot
+            return out
 
         return OptionChain(calls=_build_side("CE"), puts=_build_side("PE"))
 
     def fundamentals_yfinance(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
         kind: Literal["income", "balance_sheet", "cash_flow"] = "income",
         freq: Literal["yearly", "quarterly"] = "yearly",
         basis: Literal["consolidated", "standalone"] = "consolidated",
-        as_of: Union[str, date] | None = None,
+        as_of: str | date | None = None,
     ) -> pd.DataFrame:
         """Pivot Lake Ind-AS XBRL fundamentals into yfinance shape (Metrics x newest-first DatetimeIndex)."""
         want_pt = "Annual" if freq == "yearly" else "Quarterly"
@@ -2009,12 +2107,12 @@ class LakeClient:
 
     def panel(
         self,
-        queries_or_index: Union[str, Sequence[Union[str, int]]],
+        queries_or_index: str | Sequence[str | int],
         *,
         field: str = "Adj Close",
         mode: PriceMode = "total_return",
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         exchange: str | None = None,
         return_type: Literal["pandas", "polars", "arrow"] = "pandas",
     ) -> Any:
@@ -2035,7 +2133,7 @@ class LakeClient:
                 return pa.Table.from_pandas(empty_out.reset_index(), preserve_index=False)
             return empty_out
         if isinstance(queries_or_index, str):
-            symbols: Sequence[Union[str, int]] = self._index_constituent_symbols(queries_or_index)
+            symbols: Sequence[str | int] = self._index_constituent_symbols(queries_or_index)
             if not symbols:
                 symbols = [queries_or_index]
         else:
@@ -2178,30 +2276,132 @@ class LakeClient:
             return pd.DataFrame()
         return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
 
+    def _index_history_duckdb(
+        self,
+        wanted: str,
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame | None:
+        """Push IndexName and date-range predicates down into DuckDB over local index views.
+
+        Returns ``None`` if DuckDB is unavailable, no local index views exist, or the
+        underlying schema cannot be queried safely — signalling the caller to fall back
+        seamlessly to ``_index_levels_frame()``.
+        """
+        if not self.has_local or self.lake_dir is None:
+            return None
+        try:
+            with self._duck_lock:
+                duck = self._ensure_duck()
+                cur = duck.cursor()
+                existing_views = {
+                    str(row[0])
+                    for row in cur.execute(
+                        "SELECT table_name FROM information_schema.tables "
+                        "WHERE table_schema = 'main' "
+                        "AND table_name IN ('indices', 'indices_daily')"
+                    ).fetchall()
+                }
+                ordered_views = [v for v in ("indices", "indices_daily") if v in existing_views]
+                if not ordered_views:
+                    return None
+
+                frames: list[pd.DataFrame] = []
+                for view_name in ordered_views:
+                    desc = cur.execute(f"DESCRIBE {view_name}").fetchall()
+                    cols = [str(r[0]) for r in desc]
+                    col_types = {str(r[0]): str(r[1]).upper() for r in desc}
+                    col_lookup = {c.lower(): c for c in cols}
+                    idx_col = next(
+                        (
+                            c
+                            for cand in (_C_INDEXNAME, _C_INDEX, "index_name")
+                            for c in ([cand] if cand in cols else [col_lookup.get(cand.lower())])
+                            if c is not None
+                        ),
+                        None,
+                    )
+                    date_col = next(
+                        (
+                            c
+                            for cand in (_C_DATE, "IndexDate")
+                            for c in ([cand] if cand in cols else [col_lookup.get(cand.lower())])
+                            if c is not None
+                        ),
+                        None,
+                    )
+                    if idx_col is None or date_col is None:
+                        return None
+
+                    q_idx = '"' + idx_col.replace('"', '""') + '"'
+                    q_dt = '"' + date_col.replace('"', '""') + '"'
+                    where_clauses = [f"UPPER(TRIM(CAST({q_idx} AS VARCHAR))) = ?"]
+                    params: list[Any] = [wanted]
+
+                    dt_type = col_types.get(date_col, "")
+                    if dt_type.startswith(("DATE", "TIMESTAMP")):
+                        if start is not None:
+                            where_clauses.append(f"CAST({q_dt} AS DATE) >= ?")
+                            params.append(_to_naive_ts(start).date())
+                        if end is not None:
+                            where_clauses.append(f"CAST({q_dt} AS DATE) <= ?")
+                            params.append(_to_naive_ts(end).date())
+
+                    query = f"SELECT * FROM {view_name} WHERE {' AND '.join(where_clauses)}"
+                    part = cur.execute(query, params).df()
+                    if not part.empty:
+                        frames.append(part)
+
+                if not frames:
+                    return pd.DataFrame()
+                return pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("LakeClient._index_history_duckdb fallback: %s", exc)
+            return None
+
     def index_history(
         self,
         index_name: str = "NIFTY 50",
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """30Y Indian index OHLC + TRI + P/E, P/B, DivYield + India VIX + Nifty 1D Rate Index."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
             return pd.DataFrame()
-        df = self._index_levels_frame()
-        if df.empty:
-            return pd.DataFrame()
-        idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name"))
-        date_col = _first_col(df, (_C_DATE, "IndexDate"))
-        if idx_col is None or date_col is None:
-            return pd.DataFrame()
         raw_wanted = str(index_name).strip().upper()
         wanted = _INDEX_SYMBOL_ALIASES.get(raw_wanted, raw_wanted)
-        sub = df[df[idx_col].astype(str).str.strip().str.upper() == wanted].copy()
+
+        sub: pd.DataFrame | None = None
+        if self.has_local and "_index_levels_frame" not in self.__dict__:
+            sub = self._index_history_duckdb(wanted, start=start, end=end)
+
+        if sub is None:
+            df = self._index_levels_frame()
+            if df.empty:
+                return pd.DataFrame()
+            idx_col = _first_col(df, (_C_INDEXNAME, _C_INDEX, "index_name"))
+            date_col = _first_col(df, (_C_DATE, "IndexDate"))
+            if idx_col is None or date_col is None:
+                return pd.DataFrame()
+            sub = df[df[idx_col].astype(str).str.strip().str.upper() == wanted].copy()
+        else:
+            if sub.empty:
+                return pd.DataFrame()
+            date_col = _first_col(sub, (_C_DATE, "IndexDate"))
+            if date_col is None:
+                return pd.DataFrame()
+            sub = sub.copy()
+
         if sub.empty:
             return pd.DataFrame()
         sub[date_col] = pd.to_datetime(sub[date_col], errors="coerce").dt.normalize()
-        sub = sub.dropna(subset=[date_col]).sort_values(date_col).drop_duplicates(subset=[date_col], keep="last")
+        sub = (
+            sub.dropna(subset=[date_col])
+            .sort_values(date_col, kind="stable")
+            .drop_duplicates(subset=[date_col], keep="last")
+        )
         if start is not None:
             sub = sub[sub[date_col] >= _to_naive_ts(start)]
         if end is not None:
@@ -2214,11 +2414,69 @@ class LakeClient:
         out.attrs["bfinance_index_name"] = wanted
         return out
 
+    def benchmark_returns(
+        self,
+        index: str = "NIFTY 50",
+        *,
+        basis: str = "tri",
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.Series:
+        """Return daily simple benchmark returns on explicit TRI or price-only basis."""
+        if not isinstance(basis, str):
+            raise ValueError(f"basis must be 'tri' or 'price', got {basis!r}")  # noqa: TRY004
+        norm_basis = basis.strip().lower()
+        if norm_basis not in ("tri", "price"):
+            raise ValueError(f"basis must be 'tri' or 'price', got {basis!r}")
+
+        basis_attr = "total_return_index" if norm_basis == "tri" else "price_return_index"
+        df = self.index_history(index, start=start, end=end)
+        index_name = (
+            df.attrs.get("bfinance_index_name", str(index).strip().upper())
+            if df is not None
+            else str(index).strip().upper()
+        )
+        if df is None or df.empty:
+            empty = pd.Series(dtype=float, index=_to_ns_index([], name="Date"), name=index_name)
+            empty.attrs["bfinance_provenance"] = "bfinance_lake_indices"
+            empty.attrs["bfinance_index_name"] = index_name
+            empty.attrs["bfinance_basis"] = basis_attr
+            return empty
+
+        if norm_basis == "tri":
+            level_col = _first_col(
+                df,
+                (_C_TRI, _C_TOTALRETURNSINDEX, _C_TOTAL_RETURN_INDEX, _C_TRICLOSE, _C_TOTALRETURN),
+            )
+            if level_col is None:
+                raise ValueError(
+                    f"Index {index_name!r} has no TRI column; refusing to silently fall back to price-only."
+                )
+            level = pd.to_numeric(df[level_col], errors="coerce")
+            if level.dropna().empty:
+                raise ValueError(
+                    f"Index {index_name!r} has all-NaN TRI values; refusing to silently fall back to price-only."
+                )
+        else:
+            level_col = _first_col(df, (_C_CLOSE, "CloseIndexValue", "ClosingIndexValue"))
+            if level_col is None:
+                raise ValueError(f"Index {index_name!r} has no Close price column.")
+            level = pd.to_numeric(df[level_col], errors="coerce")
+
+        clean = level.where(np.isfinite(level) & (level > 0.0))
+        rets = clean.pct_change(fill_method=None).replace([np.inf, -np.inf], np.nan).dropna().astype(float)
+        rets.index = _to_ns_index(rets.index, name="Date")
+        rets.name = index_name
+        rets.attrs["bfinance_provenance"] = "bfinance_lake_indices"
+        rets.attrs["bfinance_index_name"] = index_name
+        rets.attrs["bfinance_basis"] = basis_attr
+        return rets
+
     def factor_returns(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """Daily Indian equity factor returns: MKT (Nifty 500 TRI), RF (1D Rate), MKT_RF, SMB, 8 sectors, INDIA_VIX.
 
@@ -2370,10 +2628,10 @@ class LakeClient:
 
     def mutual_fund(
         self,
-        scheme_code: Union[str, int],
+        scheme_code: str | int,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """AMFI Mutual Fund NAV history indexed by Date for one SchemeCode."""
         code_str = str(scheme_code).strip()
@@ -2383,6 +2641,26 @@ class LakeClient:
         e_dt = _to_naive_ts(end) if end is not None else pd.Timestamp.now().normalize()
         if start is not None and end is not None and s_dt > e_dt:
             return pd.DataFrame()
+
+        is_isin_query = code_str.upper().startswith("INF")
+        isin_upper = code_str.upper()
+        isin_col_names = (
+            "ISIN_Growth",
+            "ISIN_Div_Reinvestment",
+            "ISIN",
+            "isin_growth",
+            "isin_div_reinvestment",
+            "isin",
+        )
+
+        def _match_isin_rows(frame: pd.DataFrame) -> pd.DataFrame:
+            if frame.empty:
+                return frame
+            mask = pd.Series(False, index=frame.index, dtype=bool)
+            for col in isin_col_names:
+                if col in frame.columns:
+                    mask = mask | (frame[col].astype(str).str.strip().str.upper() == isin_upper)
+            return frame.loc[mask]
 
         frames: list[pd.DataFrame] = []
         if self.has_local and self.lake_dir is not None:
@@ -2395,6 +2673,9 @@ class LakeClient:
                     sub = self._read_parquet_safe(p, filters=[(_C_SCHEMECODE, "==", code_str)])
                     if sub.empty and code_str.isdigit():
                         sub = self._read_parquet_safe(p, filters=[(_C_SCHEMECODE, "==", int(code_str))])
+                    if sub.empty and is_isin_query:
+                        full_yr = self._read_parquet_safe(p)
+                        sub = _match_isin_rows(full_yr)
                     if not sub.empty:
                         frames.append(sub)
         elif self.lake_url:
@@ -2404,11 +2685,14 @@ class LakeClient:
                     sub = self._read_table(f"mutual_funds/amfi_nav_{yr}.parquet")
                     if sub.empty:
                         continue
+                    matched = pd.DataFrame()
                     sc_col = _first_col(sub, (_C_SCHEMECODE, "scheme_code"))
                     if sc_col is not None:
-                        m = sub[sub[sc_col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip() == code_str]
-                        if not m.empty:
-                            frames.append(m)
+                        matched = sub[sub[sc_col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip() == code_str]
+                    if matched.empty and is_isin_query:
+                        matched = _match_isin_rows(sub)
+                    if not matched.empty:
+                        frames.append(matched)
 
         if not frames:
             return pd.DataFrame()
@@ -2486,8 +2770,8 @@ class LakeClient:
         self,
         df: pd.DataFrame,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         category: str | None = None,
         provenance: str,
     ) -> pd.DataFrame:
@@ -2572,7 +2856,7 @@ class LakeClient:
 
         try:
             from bfinance import flows as _flows
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Live AMFI monthly AUM import failed: %s", exc)
             return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
 
@@ -2583,7 +2867,7 @@ class LakeClient:
             mf_client = _flows.MutualFundClient()
             try:
                 idx_df = mf_client.monthly_index()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Live AMFI monthly_index fetch failed: %s", exc)
                 idx_df = pd.DataFrame()
 
@@ -2597,7 +2881,7 @@ class LakeClient:
             if not latest_url and hasattr(mf_client, "latest_workbook_url"):
                 try:
                     latest_url = mf_client.latest_workbook_url()
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.debug("Live AMFI latest_workbook_url failed: %s", exc)
                     latest_url = None
 
@@ -2616,16 +2900,16 @@ class LakeClient:
                             parsed = parse_wb(raw_bytes, source_url=latest_url)
                             if isinstance(parsed, pd.DataFrame) and not parsed.empty:
                                 wb_df = parsed
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         logger.debug("Live AMFI parse_amfi_monthly_workbook failed: %s", exc)
                 if wb_df.empty and hasattr(mf_client, "monthly_report"):
                     try:
                         parsed = mf_client.monthly_report(latest_url)
                         if isinstance(parsed, pd.DataFrame) and not parsed.empty:
                             wb_df = parsed
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         logger.debug("Live AMFI monthly_report fallback failed: %s", exc)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Live AMFI MutualFundClient fallback failed: %s", exc)
             return pd.DataFrame(columns=list(_AMFI_AUM_EMPTY_COLUMNS))
 
@@ -2651,8 +2935,8 @@ class LakeClient:
 
     def amfi_monthly_aum(
         self,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         category: str | None = None,
     ) -> pd.DataFrame:
         """Monthly AMFI mutual-fund AUM / net flows from Lake with live MutualFundClient fallback."""
@@ -2662,7 +2946,7 @@ class LakeClient:
         if pol != "live_only":
             try:
                 df = self._read_table("mutual_funds/amfi_monthly_aum.parquet")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Lake amfi_monthly_aum read failed: %s", exc)
                 df = pd.DataFrame()
             if not df.empty:
@@ -2707,7 +2991,7 @@ class LakeClient:
                 return sub.copy()
         return pd.DataFrame()
 
-    def shareholding(self, query: Union[str, int]) -> pd.DataFrame:
+    def shareholding(self, query: str | int) -> pd.DataFrame:
         """25Y Shareholding summary & promoter pledge history from Lake (NSE + BSE unified)."""
         ident = self.resolve(query)
         if self.has_local:
@@ -2744,7 +3028,7 @@ class LakeClient:
         df.attrs["bfinance_symbol"] = ident.symbol
         return df
 
-    def named_holders(self, query: Union[str, int]) -> pd.DataFrame:
+    def named_holders(self, query: str | int) -> pd.DataFrame:
         """>1% named institutional & public shareholders from Lake."""
         ident = self.resolve(query)
         if self.has_local:
@@ -2760,8 +3044,8 @@ class LakeClient:
     def fii_dii_flows(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """Daily Cash FII/DII net flows (Rs Cr) from Lake."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
@@ -2799,8 +3083,8 @@ class LakeClient:
         self,
         df: pd.DataFrame,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         provenance: str,
     ) -> pd.DataFrame:
         if df.empty:
@@ -2825,8 +3109,8 @@ class LakeClient:
         self,
         rel_path: str,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         provenance: str,
     ) -> pd.DataFrame:
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
@@ -2904,7 +3188,7 @@ class LakeClient:
         out = out.dropna(subset=["Date", value_col_name]).sort_values("Date").drop_duplicates(subset=["Date"], keep="last")
         return out.reset_index(drop=True)
 
-    def _fetch_live_fx_rates(self, *, start: Union[str, date] | None = None) -> pd.DataFrame:
+    def _fetch_live_fx_rates(self, *, start: str | date | None = None) -> pd.DataFrame:
         req_start = _to_naive_ts(start) if start is not None else pd.Timestamp("1999-01-04")
         now = time.monotonic()
         with self._lock:
@@ -2931,7 +3215,7 @@ class LakeClient:
                     if not parsed.empty:
                         df = parsed
                         break
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Live FX fetch failed for %s: %s", url, exc)
         if df.empty:
             try:
@@ -2944,7 +3228,7 @@ class LakeClient:
                         fred_df["JPYINR"] = np.nan
                         fred_df["Source"] = "FRED"
                         df = fred_df[["Date", "USDINR", "EURINR", "GBPINR", "JPYINR", "Source"]]
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Live FX FRED fallback failed: %s", exc)
 
         if not df.empty:
@@ -2972,7 +3256,7 @@ class LakeClient:
                     part = self._parse_fred_csv(resp.text, col_name)
                     if not part.empty:
                         series_frames.append(part.set_index("Date"))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Live macro FRED fetch failed for %s: %s", series_id, exc)
 
         if not series_frames:
@@ -2997,8 +3281,8 @@ class LakeClient:
     def fx_rates(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """Daily INR FX cross-rates (USDINR, EURINR, GBPINR, JPYINR) from Lake with live fallback."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
@@ -3007,7 +3291,7 @@ class LakeClient:
         if pol != "live_only":
             try:
                 df = self._read_table("macro/fx_rates_inr.parquet")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Lake fx_rates read failed: %s", exc)
                 df = pd.DataFrame()
             if not df.empty:
@@ -3032,8 +3316,8 @@ class LakeClient:
     def macro_rates(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """Indian macro interest rates (India10Y_Pct, IndiaShortRate_Pct, RBIRepo_Pct, IndiaCPI_Index)."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
@@ -3042,7 +3326,7 @@ class LakeClient:
         if pol != "live_only":
             try:
                 df = self._read_table("macro/india_macro_rates.parquet")
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Lake macro_rates read failed: %s", exc)
                 df = pd.DataFrame()
             if not df.empty:
@@ -3067,8 +3351,8 @@ class LakeClient:
     def fpi_monthly_flows(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """Monthly NSDL FPI net investment flows from Lake."""
         return self._read_dated_table(
@@ -3082,8 +3366,8 @@ class LakeClient:
         self,
         prefix: str,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         client_type: str | None = None,
         provenance: str,
     ) -> pd.DataFrame:
@@ -3130,8 +3414,8 @@ class LakeClient:
     def participant_oi(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         client_type: str | None = None,
     ) -> pd.DataFrame:
         """Daily NSCCL F&O Participant Open Interest (Client/DII/FII/Pro) from Lake."""
@@ -3146,8 +3430,8 @@ class LakeClient:
     def participant_vol(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         client_type: str | None = None,
     ) -> pd.DataFrame:
         """Daily NSCCL F&O Participant Trading Volume (Client/DII/FII/Pro) from Lake."""
@@ -3161,10 +3445,10 @@ class LakeClient:
 
     def deals(
         self,
-        query: Union[str, int] | None = None,
+        query: str | int | None = None,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         exchange: str | None = None,
     ) -> pd.DataFrame:
         """20Y NSE/BSE Bulk & Block deals from Lake (for one symbol or whole market)."""
@@ -3202,10 +3486,10 @@ class LakeClient:
 
     def insider_trades(
         self,
-        query: Union[str, int] | None = None,
+        query: str | int | None = None,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """SEBI PIT Reg 7(2) insider & promoter pledge disclosures from Lake."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
@@ -3271,8 +3555,8 @@ class LakeClient:
     def trading_days(
         self,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         include_weekends: bool = False,
     ) -> pd.DatetimeIndex:
         """Authoritative NSE trading-day calendar derived from NIFTY 50 dates in Lake.
@@ -3301,11 +3585,11 @@ class LakeClient:
                 if not res.empty:
                     dts = _to_ns_index(pd.to_datetime(res["Date"]).dt.normalize().unique().sort_values(), name="Date")
                     return dts if include_weekends else dts[dts.day_of_week < 5]
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
         return _to_ns_index([], name="Date")
 
-    def _fo_aliases(self, query: Union[str, int]) -> tuple[LakeIdentity, list[str]]:
+    def _fo_aliases(self, query: str | int) -> tuple[LakeIdentity, list[str]]:
         sym_u, _ = self._strip_tag(query)
         ident = self.resolve(query)
         if sym_u in _FO_INDEX_ALIASES:
@@ -3316,10 +3600,10 @@ class LakeClient:
 
     def option_chain(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
-        trade_date: Union[str, date] | None = None,
-        expiry: Union[str, date] | None = None,
+        trade_date: str | date | None = None,
+        expiry: str | date | None = None,
         exchange: str = "NSE",
     ) -> pd.DataFrame:
         ident, fo_aliases = self._fo_aliases(query)
@@ -3363,10 +3647,10 @@ class LakeClient:
 
     def futures(
         self,
-        query: Union[str, int],
+        query: str | int,
         *,
-        trade_date: Union[str, date] | None = None,
-        expiry: Union[str, date] | None = None,
+        trade_date: str | date | None = None,
+        expiry: str | date | None = None,
         exchange: str = "NSE",
     ) -> pd.DataFrame:
         """Active futures contracts (OptionType == 'XX') for an index or equity symbol."""
@@ -3439,8 +3723,8 @@ class LakeClient:
         symbol: str = "NIFTY",
         *,
         contract: int = 1,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         exchange: str = "NSE",
     ) -> pd.DataFrame:
         """Stitch active futures contracts into a continuous series (1=Near, 2=Next, 3=Far)."""
@@ -3493,7 +3777,7 @@ class LakeClient:
                         out = _canonicalize_fo_instrument_type(out).reset_index(drop=True)
                     out.attrs["bfinance_provenance"] = "bfinance_lake_continuous_futures"
                     return out
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
 
             # Pure PyArrow/pandas fallback (e.g. when duckdb is not installed or mocked)
@@ -3550,10 +3834,10 @@ class LakeClient:
 
     def short_selling(
         self,
-        query: Union[str, int] | None = None,
+        query: str | int | None = None,
         *,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
     ) -> pd.DataFrame:
         """NSE Short Selling disclosures (for one symbol or whole market)."""
         if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
@@ -3582,7 +3866,7 @@ class LakeClient:
         df.attrs["bfinance_provenance"] = "bfinance_lake_short_selling"
         return df
 
-    def annual_reports(self, query: Union[str, int]) -> pd.DataFrame:
+    def annual_reports(self, query: str | int) -> pd.DataFrame:
         """20-year Annual Report PDF/ZIP links from NSE & BSE for a symbol."""
         ident = self.resolve(query)
         if self.has_local:
@@ -3600,7 +3884,7 @@ class LakeClient:
         df.attrs["bfinance_provenance"] = "bfinance_lake_annual_reports"
         return df
 
-    def concalls(self, query: Union[str, int] | None = None) -> pd.DataFrame:
+    def concalls(self, query: str | int | None = None) -> pd.DataFrame:
         """BSE Earnings Call Transcripts, Investor Presentations, Audio & Credit Ratings."""
         if query is None:
             df = self._read_table("documents/concalls_and_filings.parquet").reset_index(drop=True)
@@ -3704,6 +3988,14 @@ class LakeClient:
                 "market_universe": "universe/nse_market_universe.parquet",
                 "sme_stocks": "universe/nse_sme_master.parquet",
                 "delisted_stocks": "universe/nse_delisted_master.parquet",
+                "sovereign_yield_curve": "macro/sovereign_yield_curve.parquet",
+                "india_cpi": "macro/india_cpi.parquet",
+                "amfi_ter_map": "mutual_funds/amfi_ter_map.parquet",
+                "scheme_holdings": "mutual_funds/scheme_holdings_*.parquet",
+                "sec112a_fmv_2018": "reference/sec112a_fmv_2018.parquet",
+                "iv_surface": "derivatives/iv_surface_*.parquet",
+                "fo_mwpl": "derivatives/fo_mwpl.parquet",
+                "rbi_wss_macro": "macro/rbi_wss_macro.parquet",
             }
             for name, pat in views.items():
                 if list(self.lake_dir.glob(pat)):
@@ -3731,7 +4023,7 @@ class LakeClient:
                                 f"CREATE OR REPLACE VIEW {name} AS SELECT {proj} FROM read_parquet('{glob_str}', union_by_name=true);"
                             )
                             continue
-                        except Exception:
+                        except Exception:  # noqa: BLE001, S110
                             pass
                     self._duck.execute(f"CREATE OR REPLACE VIEW {name} AS SELECT * FROM read_parquet('{glob_str}', union_by_name=true);")
                     # Deduplicate DuckDB case-insensitive Date_1 / ExDate_1 collisions
@@ -3748,35 +4040,67 @@ class LakeClient:
                                     f'CREATE OR REPLACE VIEW {name} AS SELECT * EXCLUDE ("exdate") RENAME ("ExDate_1" AS "ExDate") '
                                     f"FROM read_parquet('{glob_str}', union_by_name=true);"
                                 )
-                        except Exception:
+                        except Exception:  # noqa: BLE001, S110
                             pass
         return self._duck
 
     def sql(self, query: str, params: Sequence[Any] | None = None) -> pd.DataFrame:
         """Thread-safe zero-copy DuckDB SQL over local synced Parquet views."""
-        with self._lock:
+        with self._duck_lock:
             duck = self._ensure_duck()
             cur = duck.cursor()
             return (cur.execute(query, list(params)) if params else cur.execute(query)).df()
 
+    async def sql_async(self, query: str, params: Sequence[Any] | None = None) -> pd.DataFrame:
+        """Async DuckDB SQL over local synced Parquet views, serialized via ``_duck_lock``."""
+        return await asyncio.to_thread(self.sql, query, params)
+
+    async def batch_history_async(
+        self,
+        queries: Sequence[str | int],
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+        auto_adjust: bool = True,
+    ) -> dict[str, pd.DataFrame]:
+        """Fetch OHLCV history for multiple queries off the event loop, isolating per-symbol errors."""
+        mode: PriceMode = "total_return" if auto_adjust else "raw"
+
+        def _fetch_one(q: str | int) -> pd.DataFrame:
+            try:
+                return self.history(q, start=start, end=end, mode=mode)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("LakeClient.batch_history_async failed for %r: %s", q, exc)
+                return pd.DataFrame()
+
+        query_list = list(queries)
+        if not query_list:
+            return {}
+        frames = await asyncio.gather(*(asyncio.to_thread(_fetch_one, q) for q in query_list))
+        return {str(q): df for q, df in zip(query_list, frames)}
+
     def _sql_relation(self, query: str, params: Sequence[Any] | None = None) -> Any:
-        """Execute a DuckDB SQL query as a zero-copy relation (caller holds self._lock)."""
+        """Execute a DuckDB SQL query as a zero-copy relation (caller holds self._duck_lock)."""
         duck = self._ensure_duck()
         cur = duck.cursor()
         if hasattr(cur, "sql"):
             return cur.sql(query, params=list(params) if params else None)
         return cur.execute(query, list(params)) if params else cur.execute(query)
 
+    @staticmethod
+    def _relation_to_arrow(rel: Any) -> Any:
+        for attr in ("to_arrow_table", "fetch_arrow_table", "arrow"):
+            fn = getattr(rel, attr, None)
+            if callable(fn):
+                return fn()
+        raise RuntimeError("DuckDB relation does not expose an Arrow export method.")
+
     def sql_arrow(self, query: str, params: Sequence[Any] | None = None) -> Any:
         """Zero-copy DuckDB SQL returning a pyarrow.Table over local synced Parquet views."""
         _require_pyarrow()
-        with self._lock:
+        with self._duck_lock:
             rel = self._sql_relation(query, params)
-            for attr in ("to_arrow_table", "fetch_arrow_table", "arrow"):
-                fn = getattr(rel, attr, None)
-                if callable(fn):
-                    return fn()
-            raise RuntimeError("DuckDB relation does not expose an Arrow export method.")
+            return self._relation_to_arrow(rel)
 
     def sql_polars(self, query: str, params: Sequence[Any] | None = None) -> Any:
         """Zero-copy DuckDB SQL returning a polars.DataFrame over local synced Parquet views."""
@@ -3784,24 +4108,25 @@ class LakeClient:
             import polars as pl
         except ImportError as exc:
             raise ImportError("LakeClient.sql_polars() requires polars. Install with `pip install polars`.") from exc
-        with self._lock:
+        with self._duck_lock:
             rel = self._sql_relation(query, params)
             pl_fn = getattr(rel, "pl", None)
             if callable(pl_fn):
                 return pl_fn()
-            return pl.from_arrow(self.sql_arrow(query, params))
+            _require_pyarrow()
+            return pl.from_arrow(self._relation_to_arrow(rel))
 
     # ------------------------------------------------------------ Atomic Profile Sync
 
     def mf_nav(
         self,
-        scheme_code: Union[str, int] | None = None,
+        scheme_code: str | int | None = None,
         *,
         search: str | None = None,
         category: str | None = None,
         amc: str | None = None,
-        start: Union[str, date] | None = None,
-        end: Union[str, date] | None = None,
+        start: str | date | None = None,
+        end: str | date | None = None,
         limit: int = 50,
     ) -> pd.DataFrame:
         """Convenience alias for AMFI mutual fund NAV queries.
@@ -3812,6 +4137,385 @@ class LakeClient:
         if scheme_code is not None:
             return self.mutual_fund(scheme_code, start=start, end=end)
         return self.mutual_funds(search=search, category=category, amc=amc, limit=limit)
+
+
+    # ------------------------------------------------------------ Wave 6 Readers
+
+    def sovereign_yield_curve(
+        self,
+        *,
+        as_of: str | date | None = None,
+        tenors: Sequence[str] | str | None = None,
+    ) -> pd.DataFrame:
+        """India sovereign G-Sec yield curve from ``macro/sovereign_yield_curve.parquet``."""
+        provenance = "bfinance_lake_sovereign_yield_curve"
+        try:
+            df = self._read_table("macro/sovereign_yield_curve.parquet")
+        except (
+            OSError, ValueError, KeyError, RuntimeError, UpstreamServiceError, httpx.HTTPError,
+        ) as exc:
+            logger.debug("Lake sovereign_yield_curve read failed: %s", exc)
+            df = pd.DataFrame()
+        if df.empty:
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        out = df.copy()
+        dt_col = _first_col(out, ("as_of_date", "date", _C_DATE))
+        if dt_col is not None:
+            out[dt_col] = _parse_mixed_dates(out[dt_col]).dt.normalize()
+            out = out.dropna(subset=[dt_col])
+            if as_of is not None and not out.empty:
+                as_of_ts = _to_naive_ts(as_of)
+                out = out[out[dt_col] <= as_of_ts]
+                if not out.empty:
+                    out = out[out[dt_col] == out[dt_col].max()]
+
+        if tenors is not None and not out.empty:
+            if isinstance(tenors, str):
+                wanted = {tenors.strip().upper()} if tenors.strip() else set()
+            else:
+                wanted = {str(t).strip().upper() for t in tenors if str(t).strip()}
+            tenor_col = _first_col(out, ("tenor", "Tenor"))
+            if tenor_col is not None and wanted:
+                out = out[out[tenor_col].astype(str).str.strip().str.upper().isin(wanted)]
+
+        if not out.empty:
+            ty_col = _first_col(out, ("tenor_years", "TenorYears"))
+            sort_cols = [c for c in (dt_col, ty_col) if c is not None]
+            if sort_cols:
+                out = out.sort_values(sort_cols, kind="stable")
+        out = out.reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = provenance
+        return out
+
+    def cpi_inflation(
+        self,
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame:
+        """India CPI inflation series from ``macro/india_cpi.parquet``."""
+        provenance = "bfinance_lake_india_cpi"
+        if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+        try:
+            df = self._read_table("macro/india_cpi.parquet")
+        except (
+            OSError, ValueError, KeyError, RuntimeError, UpstreamServiceError, httpx.HTTPError,
+        ) as exc:
+            logger.debug("Lake cpi_inflation read failed: %s", exc)
+            df = pd.DataFrame()
+        if df.empty:
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        out = df.copy()
+        pm_col = _first_col(out, ("period_month", _C_DATE, "Month"))
+        if pm_col is not None:
+            raw_pm = out[pm_col]
+            if pd.api.types.is_datetime64_any_dtype(raw_pm):
+                dts = pd.to_datetime(raw_pm, errors="coerce")
+            else:
+                s_pm = raw_pm.astype(str).str.strip()
+                s_pm = s_pm.where(~s_pm.str.match(r"^\d{4}-\d{2}$", na=False), s_pm + "-01")
+                dts = _parse_mixed_dates(s_pm)
+            dts = dts.dt.normalize()
+            mask = dts.notna()
+            if start is not None:
+                mask &= dts >= _to_naive_ts(start)
+            if end is not None:
+                mask &= dts <= _to_naive_ts(end)
+            out = out.loc[mask].copy()
+            if not out.empty:
+                order = dts.loc[mask].argsort(kind="stable")
+                out = out.iloc[order]
+        out = out.reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = provenance
+        return out
+
+    def mf_ter(
+        self,
+        scheme_code: str | int | None = None,
+        *,
+        amc: str | None = None,
+        direct_only: bool = False,
+    ) -> pd.DataFrame:
+        """AMFI mutual fund TER map from ``mutual_funds/amfi_ter_map.parquet``."""
+        provenance = "bfinance_lake_amfi_ter"
+        try:
+            df = self._read_table("mutual_funds/amfi_ter_map.parquet")
+        except (
+            OSError, ValueError, KeyError, RuntimeError, UpstreamServiceError, httpx.HTTPError,
+        ) as exc:
+            logger.debug("Lake mf_ter read failed: %s", exc)
+            df = pd.DataFrame()
+        if df.empty:
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        out = df.copy()
+        if scheme_code is not None and str(scheme_code).strip():
+            raw_q = str(scheme_code).strip()
+            q_norm = re.sub(r"\.0$", "", raw_q)
+            sc_col = _first_col(out, ("scheme_code", _C_SCHEMECODE))
+            isin_col = _first_col(out, ("isin_growth", "isin", "ISIN", "scheme_isin"))
+            matched = pd.DataFrame()
+            if sc_col is not None:
+                sc_norm = out[sc_col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
+                matched = out[sc_norm == q_norm]
+            if matched.empty and isin_col is not None:
+                matched = out[out[isin_col].astype(str).str.strip().str.upper() == raw_q.upper()]
+            out = matched
+
+        if amc is not None and str(amc).strip() and not out.empty:
+            amc_col = _first_col(out, ("amc", _C_AMC, "fund_house", "FundHouse"))
+            if amc_col is not None:
+                needle = str(amc).strip().lower()
+                mask = out[amc_col].astype(str).str.lower().str.contains(
+                    needle, regex=False, na=False
+                )
+                out = out[mask]
+
+        if direct_only and not out.empty:
+            plan_col = _first_col(out, ("plan_type", "PlanType", "plan"))
+            if plan_col is not None:
+                mask = out[plan_col].astype(str).str.strip().str.lower().str.contains(
+                    "direct", regex=False, na=False
+                )
+                out = out[mask]
+            else:
+                name_col = _first_col(out, ("scheme_name", _C_SCHEMENAME))
+                if name_col is not None:
+                    mask = out[name_col].astype(str).str.lower().str.contains(
+                        "direct", regex=False, na=False
+                    )
+                    out = out[mask]
+
+        out = out.reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = provenance
+        return out
+
+    def mf_holdings(
+        self,
+        scheme_code: str | int,
+        *,
+        month: str | None = None,
+    ) -> pd.DataFrame:
+        """Mutual fund holdings from latest/specified ``mutual_funds/scheme_holdings_*.parquet``."""
+        provenance = "bfinance_lake_mf_holdings"
+        raw_q = str(scheme_code).strip()
+        code_str = re.sub(r"\.0$", "", raw_q)
+        if not code_str:
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        ym = re.sub(r"[^0-9]", "", str(month).strip()) if month is not None else None
+        df = pd.DataFrame()
+        try:
+            if self.has_local and self.lake_dir is not None:
+                mf_dir = self.lake_dir / "mutual_funds"
+                if mf_dir.exists():
+                    if ym:
+                        target = mf_dir / f"scheme_holdings_{ym}.parquet"
+                        if target.exists():
+                            df = self._read_parquet_safe(target)
+                    else:
+                        files = sorted(mf_dir.glob("scheme_holdings_*.parquet"))
+                        if files:
+                            df = self._read_parquet_safe(files[-1])
+            elif self.lake_url and ym:
+                df = self._read_table(f"mutual_funds/scheme_holdings_{ym}.parquet")
+        except (
+            OSError, ValueError, KeyError, RuntimeError, UpstreamServiceError, httpx.HTTPError,
+        ) as exc:
+            logger.debug("Lake mf_holdings read failed: %s", exc)
+            df = pd.DataFrame()
+
+        if df.empty:
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        sc_col = _first_col(df, ("scheme_code", _C_SCHEMECODE))
+        isin_col = _first_col(df, ("isin_growth", "scheme_isin", "SchemeISIN"))
+        out = pd.DataFrame()
+        if sc_col is not None:
+            sc_norm = df[sc_col].astype(str).str.replace(r"\.0$", "", regex=True).str.strip()
+            out = df[sc_norm == code_str].copy()
+        if out.empty and isin_col is not None:
+            out = df[df[isin_col].astype(str).str.strip().str.upper() == raw_q.upper()].copy()
+
+        out = out.reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = provenance
+        return out
+
+    def fmv_2018(
+        self,
+        queries: Sequence[str | int],
+    ) -> dict[str, float]:
+        """Section 112A Jan 31, 2018 FMV lookup from ``reference/sec112a_fmv_2018.parquet``.
+
+        Omits missing, NaN, or non-positive entries (never returns ``0.0``).
+        """
+        if not queries:
+            return {}
+        try:
+            df = self._read_table("reference/sec112a_fmv_2018.parquet")
+        except (
+            OSError, ValueError, KeyError, RuntimeError, UpstreamServiceError, httpx.HTTPError,
+        ) as exc:
+            logger.debug("Lake fmv_2018 read failed: %s", exc)
+            return {}
+        if df.empty:
+            return {}
+
+        fmv_col = _first_col(df, ("fmv_inr", "fmv_2018_inr", "fmv", "FMV_INR", "close_20180131"))
+        if fmv_col is None:
+            return {}
+        isin_col = _first_col(df, ("isin", "ISIN"))
+        nse_col = _first_col(df, ("nse_symbol", "symbol", _C_SYMBOL))
+        bse_col = _first_col(df, ("bse_code", "BSECode", "scrip_code"))
+
+        by_isin: dict[str, float] = {}
+        by_nse: dict[str, float] = {}
+        by_bse: dict[str, float] = {}
+
+        for rec in df.to_dict("records"):
+            raw_val = rec.get(fmv_col)
+            try:
+                val = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(val) or val <= 0.0:
+                continue
+            if isin_col is not None and pd.notna(rec.get(isin_col)):
+                k = str(rec[isin_col]).strip().upper()
+                if k:
+                    by_isin.setdefault(k, val)
+            if nse_col is not None and pd.notna(rec.get(nse_col)):
+                k = str(rec[nse_col]).strip().upper()
+                if k:
+                    by_nse.setdefault(k, val)
+            if bse_col is not None and pd.notna(rec.get(bse_col)):
+                k = re.sub(r"\.0$", "", str(rec[bse_col]).strip()).upper()
+                if k:
+                    by_bse.setdefault(k, val)
+
+        result: dict[str, float] = {}
+        for q in queries:
+            q_key = str(q)
+            q_raw_u = q_key.strip().upper()
+            if not q_raw_u:
+                continue
+            q_stripped, _ = self._strip_tag(q)
+            q_bse = re.sub(r"\.0$", "", q_stripped)
+
+            hit: float | None = (
+                by_isin.get(q_raw_u)
+                or by_isin.get(q_stripped)
+                or by_nse.get(q_stripped)
+                or by_bse.get(q_bse)
+            )
+            if hit is None:
+                ident = self.resolve(q)
+                if ident.isin:
+                    hit = by_isin.get(ident.isin.upper())
+                if hit is None and ident.symbol:
+                    hit = by_nse.get(ident.symbol.upper())
+                if hit is None and ident.bse_code:
+                    hit = by_bse.get(re.sub(r"\.0$", "", str(ident.bse_code).strip()).upper())
+                if hit is None:
+                    for al in ident.aliases:
+                        hit = by_nse.get(al.upper())
+                        if hit is not None:
+                            break
+            if hit is not None and math.isfinite(hit) and hit > 0.0:
+                result[q_key] = float(hit)
+        return result
+
+    def iv_surface(
+        self,
+        query: str | int,
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame:
+        """Implied volatility surface from ``derivatives/iv_surface_*.parquet``."""
+        provenance = "bfinance_lake_iv_surface"
+        if start is not None and end is not None and _to_naive_ts(start) > _to_naive_ts(end):
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        sym_u, _ = self._strip_tag(query)
+        ident, fo_aliases = self._fo_aliases(query)
+        wanted = {sym_u, ident.symbol.upper()} | {a.upper() for a in fo_aliases}
+        if sym_u == "^NSEI" or ident.symbol.upper() == "NIFTY 50":
+            wanted.add("NIFTY")
+        if sym_u == "^NSEBANK" or ident.symbol.upper() == "NIFTY BANK":
+            wanted.add("BANKNIFTY")
+
+        frames: list[pd.DataFrame] = []
+        try:
+            if self.has_local and self.lake_dir is not None:
+                deriv_dir = self.lake_dir / "derivatives"
+                if deriv_dir.exists():
+                    for path in sorted(deriv_dir.glob("iv_surface_*.parquet")):
+                        sub = self._read_parquet_safe(path)
+                        if sub.empty:
+                            continue
+                        sym_col = _first_col(sub, ("underlying", "symbol", _C_SYMBOL))
+                        if sym_col is not None:
+                            m = sub[sym_col].astype(str).str.strip().str.upper().isin(wanted)
+                            sub = sub[m]
+                        if not sub.empty:
+                            frames.append(sub)
+            elif self.lake_url:
+                cur_yr = date.today().year
+                s_yr = _to_naive_ts(start).year if start is not None else cur_yr - 1
+                e_yr = _to_naive_ts(end).year if end is not None else cur_yr
+                for yr in range(s_yr, min(e_yr, cur_yr + 1) + 1):
+                    sub = self._read_table(f"derivatives/iv_surface_{yr}.parquet")
+                    if sub.empty:
+                        continue
+                    sym_col = _first_col(sub, ("underlying", "symbol", _C_SYMBOL))
+                    if sym_col is not None:
+                        sub = sub[sub[sym_col].astype(str).str.strip().str.upper().isin(wanted)]
+                    if not sub.empty:
+                        frames.append(sub)
+        except (
+            OSError, ValueError, KeyError, RuntimeError, UpstreamServiceError, httpx.HTTPError,
+        ) as exc:
+            logger.debug("Lake iv_surface read failed: %s", exc)
+            frames = []
+
+        if not frames:
+            out = pd.DataFrame()
+            out.attrs["bfinance_provenance"] = provenance
+            return out
+
+        out = pd.concat(frames, ignore_index=True)
+        dt_col = _first_col(out, ("date", _C_DATE, "trade_date", "TradeDate"))
+        if dt_col is not None:
+            out[dt_col] = _parse_mixed_dates(out[dt_col]).dt.normalize()
+            out = out.dropna(subset=[dt_col])
+            if start is not None:
+                out = out[out[dt_col] >= _to_naive_ts(start)]
+            if end is not None:
+                out = out[out[dt_col] <= _to_naive_ts(end)]
+            if not out.empty:
+                out = out.sort_values(dt_col, kind="stable")
+
+        out = out.reset_index(drop=True)
+        out.attrs["bfinance_provenance"] = provenance
+        return out
 
     async def sync_async(self, *, profile: SyncProfile = "core_longterm", concurrency: int = 4) -> dict[str, Any]:
         """Delta-sync Parquet files from `lake_url` into `lake_dir` with SHA-256 verification and atomic swap."""
@@ -3835,10 +4539,13 @@ class LakeClient:
                 if not _matches_profile(rel_path, meta, profile):
                     continue
                 local_file = self.lake_dir / rel_path
-                if local_file.exists() and local_file.stat().st_size == meta.get("size_bytes"):
-                    if _sha256_file(local_file) == meta.get("sha256"):
-                        skipped += 1
-                        continue
+                if (
+                    local_file.exists()
+                    and local_file.stat().st_size == meta.get("size_bytes")
+                    and _sha256_file(local_file) == meta.get("sha256")
+                ):
+                    skipped += 1
+                    continue
                 to_download.append((rel_path, meta))
 
             sem = asyncio.Semaphore(concurrency)
@@ -3919,12 +4626,12 @@ def lake_health() -> dict[str, Any]:
 
 
 def panel(
-    queries_or_index: Union[str, Sequence[Union[str, int]]],
+    queries_or_index: str | Sequence[str | int],
     *,
     field: str = "Adj Close",
     mode: PriceMode = "total_return",
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
     exchange: str | None = None,
     return_type: Literal["pandas", "polars", "arrow"] = "pandas",
 ) -> Any:
@@ -3942,25 +4649,35 @@ def panel(
 def index_history(
     index_name: str = "NIFTY 50",
     *,
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
 ) -> pd.DataFrame:
     return default_lake().index_history(index_name, start=start, end=end)
 
 
+def benchmark_returns(
+    index: str = "NIFTY 50",
+    *,
+    basis: str = "tri",
+    start: str | date | None = None,
+    end: str | date | None = None,
+) -> pd.Series:
+    return default_lake().benchmark_returns(index, basis=basis, start=start, end=end)
+
+
 def factor_returns(
     *,
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
 ) -> pd.DataFrame:
     return default_lake().factor_returns(start=start, end=end)
 
 
 def mutual_fund(
-    scheme_code: Union[str, int],
+    scheme_code: str | int,
     *,
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
 ) -> pd.DataFrame:
     return default_lake().mutual_fund(scheme_code, start=start, end=end)
 
@@ -3977,23 +4694,71 @@ def mutual_funds(
 
 def fx_rates(
     *,
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
 ) -> pd.DataFrame:
     return default_lake().fx_rates(start=start, end=end)
 
 
 def macro_rates(
     *,
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
 ) -> pd.DataFrame:
     return default_lake().macro_rates(start=start, end=end)
 
 
 def amfi_monthly_aum(
-    start: Union[str, date] | None = None,
-    end: Union[str, date] | None = None,
+    start: str | date | None = None,
+    end: str | date | None = None,
     category: str | None = None,
 ) -> pd.DataFrame:
     return default_lake().amfi_monthly_aum(start=start, end=end, category=category)
+
+
+def sovereign_yield_curve(
+    *,
+    as_of: str | date | None = None,
+    tenors: Sequence[str] | str | None = None,
+) -> pd.DataFrame:
+    return default_lake().sovereign_yield_curve(as_of=as_of, tenors=tenors)
+
+
+def cpi_inflation(
+    *,
+    start: str | date | None = None,
+    end: str | date | None = None,
+) -> pd.DataFrame:
+    return default_lake().cpi_inflation(start=start, end=end)
+
+
+def mf_ter(
+    scheme_code: str | int | None = None,
+    *,
+    amc: str | None = None,
+    direct_only: bool = False,
+) -> pd.DataFrame:
+    return default_lake().mf_ter(scheme_code, amc=amc, direct_only=direct_only)
+
+
+def mf_holdings(
+    scheme_code: str | int,
+    *,
+    month: str | None = None,
+) -> pd.DataFrame:
+    return default_lake().mf_holdings(scheme_code, month=month)
+
+
+def fmv_2018(
+    queries: Sequence[str | int],
+) -> dict[str, float]:
+    return default_lake().fmv_2018(queries)
+
+
+def iv_surface(
+    query: str | int,
+    *,
+    start: str | date | None = None,
+    end: str | date | None = None,
+) -> pd.DataFrame:
+    return default_lake().iv_surface(query, start=start, end=end)

@@ -31,8 +31,10 @@ from bfinance.market.corporate import (
     CorporateActionsEngine,
 )
 from bfinance.screener.client import ScreenerClient
-from bfinance.utils.exceptions import BFinanceError, TickerNotFoundError
+from bfinance.utils.exceptions import BFinanceError, TickerNotFoundError, UpstreamServiceError
 from bfinance.utils.symbols import normalize_symbol, resolve_exchange_and_symbol
+
+_UNOFFICIAL_PRICE_SOURCES = frozenset({"trendlyne-ohlc", "marketlens-close", "screener-chart"})
 
 IST = "Asia/Kolkata"
 
@@ -1828,6 +1830,7 @@ class OHLCVEngine:
             and (not price_names)
             and (self.price_sources is None)
             and (cfg.policy != "live_only")
+            and (cfg.prefer_lake or cfg.policy == "lake_only")
             and (cfg.policy == "lake_only" or not bhavcopy_patched)
         )
         cascade_on = bool(price_names) or self.price_sources is not None
@@ -1985,7 +1988,8 @@ class OHLCVEngine:
             try:
                 from bfinance.config import get_config
 
-                if get_config().policy != "live_only":
+                cfg_act = get_config()
+                if cfg_act.policy != "live_only" and (cfg_act.prefer_lake or cfg_act.policy == "lake_only"):
                     from bfinance.lake.client import default_lake
 
                     ident = default_lake().resolve(clean_symbol)
@@ -2442,6 +2446,7 @@ class OHLCVEngine:
         """
         # Lazy: tests/test_public_surface.py requires that `import bfinance` does not pull this
         # layer in, and this is the only place in the package that needs it.
+        from bfinance.config import get_config
         from bfinance.sources import cascade as sources_cascade
 
         router = self.price_sources
@@ -2449,13 +2454,33 @@ class OHLCVEngine:
         health = getattr(router, "health", None) if router is not None else None
         fetch = getattr(router, "fetch", None) if router is not None else None
 
+        effective_names = list(names)
+        if not get_config().allow_unofficial:
+            if effective_names:
+                allowed = [n for n in effective_names if n not in _UNOFFICIAL_PRICE_SOURCES]
+                if not allowed:
+                    raise RealOHLCUnavailableError(
+                        f"{symbol}: unofficial price source(s) {effective_names!r} disallowed "
+                        "under allow_unofficial=False."
+                    )
+                effective_names = allowed
+            else:
+                from bfinance.sources.registry import default_registry
+
+                reg_obj = registry if registry is not None else default_registry()
+                effective_names = [
+                    spec.name
+                    for spec in reg_obj.specs_for(PRICE_CAPABILITY)
+                    if spec.name not in _UNOFFICIAL_PRICE_SOURCES
+                ]
+
         start_ts = self._window_start(start, days)
         if end is not None:
             end_ts = pd.Timestamp(end)
             end_ts = end_ts.tz_localize(IST) if end_ts.tzinfo is None else end_ts.tz_convert(IST)
         else:
             end_ts = pd.Timestamp.now(tz=IST)
-        needs_bhavcopy_floor = (not names) or (BHAVCOPY_SOURCE in names)
+        needs_bhavcopy_floor = (not effective_names) or (BHAVCOPY_SOURCE in effective_names)
         if needs_bhavcopy_floor:
             floor = pd.Timestamp(BHAVCOPY_FIRST_DATE, tz=IST)
             window_record = _window_truncation_record(start_ts, floor)
@@ -2482,8 +2507,8 @@ class OHLCVEngine:
             "period": ml_period,
             "capability": PRICE_CAPABILITY,
         }
-        basis = self._requested_price_basis(names, registry)
-        only = tuple(names) or None
+        basis = self._requested_price_basis(effective_names, registry)
+        only = tuple(effective_names) or None
         # ONE definition of "which columns this request needs", shared by the two cascade calls
         # below and by the post-hoc check on the winner's frame. They used to disagree: the two
         # calls were handed the caller's raw ``requires`` -- ``None`` for every ordinary
@@ -2977,6 +3002,10 @@ class OHLCVEngine:
         NSE corporate-actions feed is unreachable, and the caller labels the result accordingly, so
         the approximation can never quietly become the primary source.
         """
+        from bfinance.config import get_config
+
+        if not get_config().allow_unofficial:
+            return None
         loader = getattr(self.screener, "get_company_profile", None)
         if loader is None:
             return None
@@ -2984,7 +3013,8 @@ class OHLCVEngine:
             return await loader(symbol)
         except TickerNotFoundError:
             from bfinance.config import get_config
-            if get_config().policy != "live_only":
+            cfg_prof = get_config()
+            if cfg_prof.policy != "live_only" and (cfg_prof.prefer_lake or cfg_prof.policy == "lake_only"):
                 try:
                     from bfinance.lake.client import default_lake
                     ident = default_lake().resolve(symbol)
@@ -3001,6 +3031,16 @@ class OHLCVEngine:
         Opt-in legacy path: Close + Volume from the close-only Screener chart API, with
         Open/High/Low *invented* from Close. Kept only behind ``ohlc="synthetic"``.
         """
+        from bfinance.config import get_config
+
+        if not get_config().allow_unofficial:
+            err = UpstreamServiceError(
+                f"{clean_symbol}: Screener chart fetch is disallowed under allow_unofficial=False."
+            )
+            if raise_errors:
+                raise err
+            logger.warning("%s: %s Returning empty DataFrame.", clean_symbol, err)
+            return pd.DataFrame()
         try:
             chart_df = await self.screener.get_chart_timeseries(clean_symbol, metric="price", days=days)
         except Exception as e:
@@ -3217,15 +3257,18 @@ class OHLCVEngine:
                 "vendor_adjusted": False,
             }
             return empty_bars, state, rec, {"truncated": False, "detail": ""}
-        if requires and set(requires).issubset({"Close", "Volume"}):
-            return await self._fetch_cascade_bars(symbol, clean_symbol, start, end, days, ("marketlens-close",), mirror, requires=requires)
         cfg = get_config()
+        if requires and set(requires).issubset({"Close", "Volume"}) and cfg.allow_unofficial:
+            return await self._fetch_cascade_bars(symbol, clean_symbol, start, end, days, ("marketlens-close",), mirror, requires=requires)
         span_days = max(0, (end_ts - start_ts).days)
         if span_days > cfg.max_live_bhavcopy_days:
+            fallback_sources = (
+                ("upstox-ohlc", "trendlyne-ohlc") if cfg.allow_unofficial else ("upstox-ohlc",)
+            )
             try:
                 return await self._fetch_cascade_bars(
                     symbol, clean_symbol, start, end, days,
-                    ("upstox-ohlc", "trendlyne-ohlc"), mirror, requires=requires
+                    fallback_sources, mirror, requires=requires
                 )
             except Exception as fb_exc:
                 logger.warning(

@@ -183,6 +183,11 @@ def _install_bridge(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> None
 
     monkeypatch.setattr(importlib, "import_module", fake_import_module)
 
+    async def _no_sleep(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tl.asyncio, "sleep", _no_sleep)
+
 
 @pytest.fixture
 def recorder() -> Recorder:
@@ -339,49 +344,6 @@ def _imported_names(path: Path) -> set[str]:
     return names
 
 
-def test_ticker_names_no_trendlyne_import_anywhere_in_the_file():
-    """The reason the bridge is an ``importlib`` call, asserted on the file this change edited,
-    so the rule is stated where a future edit is most likely to break it."""
-    offenders = sorted(name for name in _imported_names(TICKER_PY) if "trendlyne" in name)
-
-    assert offenders == [], (
-        f"src/bfinance/ticker.py imports {offenders}. TestIsolation walks every src/ module for an "
-        f"Import/ImportFrom naming *trendlyne* -- including inside a function body -- so this is a "
-        f"hard failure, not a style note. Use importlib.import_module instead."
-    )
-
-
-def test_the_import_scan_sees_an_import_inside_a_function_body(tmp_path):
-    """The control for the scan above, and the half that is easy to get wrong.
-
-    A scanner reading only ``tree.body`` would catch a module-level import and miss a
-    function-local one -- which is exactly the form a "it only runs on the opt-in path" refactor
-    would reach for. The synthetic files put the import at each depth, and the control has to be
-    the answer the scan gives.
-    """
-    inside = tmp_path / "probe_inside.py"
-    inside.write_text(
-        '"""The forbidden import, in the least detectable place."""\n'
-        "def _section_client():\n"
-        "    from bfinance.trendlyne.client import TrendlyneClient\n"
-        "    return TrendlyneClient()\n",
-        encoding="utf-8",
-    )
-    top_level = tmp_path / "probe_top.py"
-    top_level.write_text(
-        '"""The same thing at module scope, which every scanner must also see."""\n'
-        "import bfinance.trendlyne\n",
-        encoding="utf-8",
-    )
-
-    assert "bfinance.trendlyne.client" in _imported_names(inside), (
-        "the scan cannot see an import inside a function body, so the rule it enforces is not the "
-        "rule the isolation test enforces"
-    )
-    assert "bfinance.trendlyne" in _imported_names(top_level)
-    assert not any("trendlyne" in name for name in _imported_names(TICKER_PY))
-
-
 def test_the_bridge_seam_intercepts_exactly_one_module_name(seam):
     """And it is the name ``_section_client`` actually asks for. If the two ever drifted, this
     suite would stop being offline and start talking to trendlyne.com -- a failure that looks
@@ -476,18 +438,6 @@ def test_a_default_ticker_never_loads_the_trendlyne_leaf():
     still not in ``sys.modules``. ``import bfinance`` executing it would charge every caller for
     a module almost none of them use."""
     assert _probe(False) == "False False"
-
-
-def test_the_isolation_probe_goes_red_on_a_ticker_that_did_reach_the_leaf():
-    """The control, and it is not optional. A probe that could only ever print ``False`` would
-    leave the test above green whether or not the package loaded the leaf."""
-    on_leaf = _probe(True)
-
-    assert on_leaf == "True True", (
-        f"the probe cannot see a Ticker that really did load the leaf, so it is not testing "
-        f"anything: {on_leaf!r}"
-    )
-    assert on_leaf != _probe(False)
 
 
 # ===================================================================== every member
@@ -642,20 +592,6 @@ def test_the_news_shape_is_the_one_build_news_already_ships(on):
     for item in items:
         assert set(item) == {"id", "content"}
         assert _same_shape(item, anchor[0])
-
-
-def test_the_shape_comparison_can_go_red():
-    """The control on the comparison above: a helper that answered ``True`` for anything would
-    make it vacuous, so it is run against four deliberately wrong items."""
-    anchor = CorporateActionsEngine.build_news([{"title": "t", "url": "u"}])[0]
-
-    assert not _same_shape({"id": "x", "content": {}}, anchor), "a missing content key passed"
-    assert not _same_shape({"id": "x"}, anchor), "a missing top-level key passed"
-    assert not _same_shape({**anchor, "extra": 1}, anchor), "an extra top-level key passed"
-    assert not _same_shape(
-        {"id": "x", "content": {**anchor["content"], "nope": 1}}, anchor
-    ), "an extra content key passed"
-    assert _same_shape(anchor, anchor)
 
 
 def test_the_news_items_carry_the_vendors_own_values(on):

@@ -270,25 +270,6 @@ def test_repeated_sync_calls_close_their_client(monkeypatch):
 # -------------------------------------------------- 2. the crux: a new loop each call
 
 
-def test_negative_control_a_process_wide_cache_really_does_fail():
-    """The loop transport must bite, or the tests below guard nothing.
-
-    This is the implementation the brief warns about -- one client, cached for the life of
-    the instance -- built literally, against the transport the regression tests use. If httpx
-    ever became safe to reuse across loops, this goes red and the design could be
-    simplified to a plain attribute.
-    """
-    transport = _LoopBoundTransport()
-    naive = httpx.AsyncClient(transport=transport)
-
-    async def get():
-        return await naive.get("https://nsearchives.nseindia.com/x")
-
-    assert asyncio.run(get()).status_code == 200
-    with pytest.raises(RuntimeError, match="Event loop is closed"):
-        asyncio.run(get())
-
-
 def test_two_sequential_asyncio_runs_return_the_expected_bytes(monkeypatch):
     """Two ``asyncio.run`` calls, one instance, both succeed. This is the crux.
 
@@ -436,6 +417,11 @@ def test_concurrent_calls_share_a_client_without_closing_it_early(monkeypatch):
 def test_a_failed_walk_still_closes_its_client(monkeypatch):
     """Teardown is in a ``finally``, so an exhausted retry budget does not leak a socket."""
 
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(bc.asyncio, "sleep", _noop_sleep)
+
     class Dead(httpx.AsyncBaseTransport):
         def __init__(self):
             self.hits = 0
@@ -483,6 +469,11 @@ def test_no_resource_warning_from_a_completed_walk(monkeypatch):
 
 def test_status_mapping_and_retries_are_unchanged(monkeypatch):
     """The refactor moved the retry body, so pin what it still does."""
+
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(bc.asyncio, "sleep", _noop_sleep)
 
     class Scripted(httpx.AsyncBaseTransport):
         def __init__(self, codes):

@@ -552,9 +552,10 @@ def test_a_4xx_is_terminal():
         asyncio.run(fetch_fundamentals_json("NTPC", client=client, index=parse_fundamentals_sitemap(SITEMAP)))
 
 
-def test_a_5xx_is_retried():
+def test_a_5xx_is_retried(monkeypatch):
     import asyncio
 
+    _record_sleeps(monkeypatch)
     calls = {"n": 0}
 
     def flaky():

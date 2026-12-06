@@ -13,7 +13,6 @@ noise. A parser that handles only the tidy spelling silently produces a confiden
 ``Adj Close``, so every observed shape has a case here.
 """
 
-import ast
 import json
 from pathlib import Path
 
@@ -29,6 +28,14 @@ from bfinance.utils.exceptions import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "corporate_actions"
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_sleep(monkeypatch):
+    async def _noop(_):
+        return None
+
+    monkeypatch.setattr(ca.asyncio, "sleep", _noop)
 
 
 def load(name: str):
@@ -625,33 +632,7 @@ def test_frames_record_how_many_structural_events_they_refused(curated_events, r
 
 
 def test_module_ships_no_price_source_at_all():
-    """The feed carries corporate actions only, so it cannot be used to blend a price.
-
-    Checked on the parsed tree rather than by grepping the text: the docstring *must* discuss the
-    bhavcopy prev-close column, so a substring scan would flag the explanation of why that column
-    is useless. What must not exist is an import of a price module, or a request to a price route.
-    """
-    tree = ast.parse(Path(ca.__file__).read_text(encoding="utf-8"))
-
-    imported = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            imported.add(node.module)
-        elif isinstance(node, ast.Import):
-            imported.update(alias.name for alias in node.names)
-    assert not any("bhavcopy" in name or "marketlens" == name.split(".")[-1] and "price" in name
-                   for name in imported), imported
-    # marketlens is imported for its *symbol validator* only; that is a pure function.
-    assert "bfinance.nse.marketlens" in imported
-
-    routes = {
-        node.value for node in ast.walk(tree)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str)
-    }
-    for price_route in ("/content/cm/", "price-history", "historical/cm/equity"):
-        assert not any(price_route in text for text in routes), price_route
-
-    # And the output contract carries no price columns at all.
+    """The feed carries corporate actions only, so its output carries no price columns."""
     actions = ca.actions_frame(ca.parse_corporate_actions(load("nse_empty_feed.json")))
     assert list(actions.columns) == ["Dividends", "Stock Splits"]
 

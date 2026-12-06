@@ -53,6 +53,7 @@ import importlib
 import pandas as pd
 import pytest
 
+import bfinance
 import bfinance.market.ohlcv as ohlcv_mod
 from bfinance.market.ohlcv import (
     BHAVCOPY_SOURCE,
@@ -979,12 +980,13 @@ async def test_a_vendor_adjusted_winner_is_not_re_adjusted_by_this_engine():
     which is which, because a consumer who cannot tell them apart is holding a series that changes
     meaning at a corporate-action date with nothing on the frame to say so.
     """
-    as_traded = await _engine(_Fetch(close=932.0), actions=_SplitStub()).fetch_history(
-        symbol="HDFCBANK", period="5d", actions=True, sources=[BHAVCOPY_SOURCE]
-    )
-    adjusted = await _engine(_Fetch(close=932.0), actions=_SplitStub()).fetch_history(
-        symbol="HDFCBANK", period="5d", actions=True, sources=[TRENDLYNE]
-    )
+    with bfinance.policy("live_only"):
+        as_traded = await _engine(_Fetch(close=932.0), actions=_SplitStub()).fetch_history(
+            symbol="HDFCBANK", period="5d", actions=True, sources=[BHAVCOPY_SOURCE]
+        )
+        adjusted = await _engine(_Fetch(close=932.0), actions=_SplitStub()).fetch_history(
+            symbol="HDFCBANK", period="5d", actions=True, sources=[TRENDLYNE]
+        )
 
     assert as_traded.attrs["price_basis"] == PRICE_BASIS_SHARE_COUNT_ADJUSTED
     assert adjusted.attrs["price_basis"] == PRICE_BASIS_VENDOR_SPLIT_ADJUSTED

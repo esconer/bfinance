@@ -37,17 +37,11 @@ strips them before the symbol reaches here -- so the cases below pin that the se
 alone, which is what it did before the change too.
 """
 
-import time
-
 import numpy as np
 import pandas as pd
 import pytest
 
 from bfinance.market import ohlcv as ohlcv_mod
-
-#: Rows in the timing frame. Big enough that folding the column costs hundreds of milliseconds, so
-#: the assertion catches "normalisation on every call" rather than policing individual milliseconds.
-TIMING_ROWS = 250_000
 
 #: Symbols per day in the timing frame, so the range frame is a realistic whole-market shape.
 TIMING_SYMBOLS = 2_500
@@ -260,40 +254,26 @@ def test_absent_symbol_keeps_the_empty_frame_contract():
     assert got.attrs == frame.attrs
 
 
-# ---------------------------------------------------------------------------------- timing gate
+def test_hit_path_does_not_normalise_the_whole_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exact hit returns on the raw equality probe without calling ``.str.upper()``."""
+    from pandas.core.strings.accessor import StringMethods
 
-def _best_of(fn, reps: int) -> float:
-    """Best-of-N wall time in ms -- the minimum is the least noisy estimator of the CPU cost."""
-    best = float("inf")
-    for _ in range(reps):
-        start = time.perf_counter()
-        fn()
-        best = min(best, (time.perf_counter() - start) * 1_000.0)
-    return best
+    upper_calls = 0
+    orig_upper = StringMethods.upper
 
+    def _spy_upper(self):
+        nonlocal upper_calls
+        upper_calls += 1
+        return orig_upper(self)
 
-def test_hit_path_does_not_normalise_the_whole_column():
-    """A present symbol must cost far less than the strip+upper fold it replaced.
+    monkeypatch.setattr(StringMethods, "upper", _spy_upper)
 
-    The bound is deliberately loose -- 0.5x the pre-change body, where this machine measures 0.12x
-    (16.9 ms against 140.1 ms on 250,000 rows). It exists to catch a regression back to
-    ``.str.upper()`` on every call, not to police milliseconds; a slower CI box moves both timings
-    together, which is why the assertion is a ratio and the absolute ceiling is only a backstop.
-    """
-    symbols = [f"SYM{i:04d}" for i in range(TIMING_SYMBOLS)]
-    symbols[0] = "RELIANCE"
-    frame = _market_frame(np.resize(np.array(symbols, dtype=object), TIMING_ROWS))
+    frame = _market_frame(["RELIANCE", "TCS", "INFY"])
+    hit = ohlcv_mod._select_symbol_rows(frame, "RELIANCE")
+    assert len(hit) == 1
+    assert upper_calls == 0
 
-    # Warm-up: the first call pays pandas' dtype and index caches, which neither body owns.
-    ohlcv_mod._select_symbol_rows(frame, "RELIANCE")
-    _pre_change_select(frame, "RELIANCE")
-
-    fast = _best_of(lambda: ohlcv_mod._select_symbol_rows(frame, "RELIANCE"), reps=3)
-    slow = _best_of(lambda: _pre_change_select(frame, "RELIANCE"), reps=3)
-
-    assert fast < slow * 0.5, (
-        f"row-select hit path took {fast:.1f} ms against {slow:.1f} ms for the pre-change body "
-        f"on {TIMING_ROWS:,} rows -- the cheap probe looks to have been removed"
-    )
-    # Backstop only: 16.9 ms measured here, so a 10x slower machine still passes.
-    assert fast < 150.0, f"row-select hit path took {fast:.1f} ms on {TIMING_ROWS:,} rows"
+    messy = _market_frame(["  Reliance  ", "TCS", "INFY"])
+    fallback = ohlcv_mod._select_symbol_rows(messy, "RELIANCE")
+    assert len(fallback) == 1
+    assert upper_calls == 1

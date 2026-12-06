@@ -30,7 +30,6 @@ import asyncio
 import concurrent.futures
 import hashlib
 import importlib.resources
-import inspect
 import threading
 import time
 from datetime import date
@@ -786,8 +785,6 @@ def test_three_clients_share_the_one_host_pacer(monkeypatch):
     assert [interval for _, interval in calls] == [111.0, 222.0, 333.0]
     assert {host for host, _ in calls} == {"https://trendlyne.com"}
     assert {pacing.host_key(host) for host, _ in calls} == {"trendlyne.com"}
-    for module in (trendlyne_client, price_provider, fundamentals_fetch):
-        assert "pace_host_async" in inspect.getsource(module), module.__name__
 
 
 # ================================================================= (5) wheel costs

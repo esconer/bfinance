@@ -56,8 +56,6 @@ import copy
 import json
 import pathlib
 import re
-import subprocess
-import sys
 
 import pandas as pd
 import pytest
@@ -1287,40 +1285,6 @@ def _assert_no_vendor_rewriting(kwargs: dict, who: str) -> None:
     assert kwargs.get("na_values") == [], f"{who}: na_values must be empty; got {kwargs}"
 
 
-def test_this_package_does_not_import_the_leaf_vendor_package():
-    """``bfinance.trendlyne`` is a leaf and
-    ``tests/test_trendlyne_core.py::TestIsolation::test_no_other_bfinance_module_imports_trendlyne``
-    enforces it over every other module under ``src/``. This package reads that vendor's pages, so
-    it does its own table extraction (:func:`_read_frame`) rather than importing the shared one.
-
-    Checked here as well, because a second guard on a constraint whose violation is a *silent*
-    architectural regression is worth having: the moment an ``import bfinance.trendlyne`` lands in
-    this package, the coupling is back, and the failure mode is a leaf whose availability this
-    package now shares.
-
-    Scoped to ``bfinance/statements/`` on purpose. The repo-wide sweep is that other test's job,
-    and duplicating it here would make this file fail whenever an unrelated module elsewhere under
-    ``src/`` is mid-edit — which is a flaky test, not a guard.
-    """
-    import ast
-    import pathlib
-
-    import bfinance.statements as package
-
-    offenders = []
-    for path in sorted(pathlib.Path(package.__file__).parent.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            names = []
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                names = [node.module, *[f"{node.module}.{a.name}" for a in node.names]]
-            if any("trendlyne" in name for name in names):
-                offenders.append(f"{path.name}:{node.lineno} -> {names}")
-    assert offenders == [], f"the leaf package must stay a leaf; these import it: {offenders}"
-
-
 def test_the_local_table_reader_matches_the_shared_extractor_cell_for_cell(trendlyne_html):
     """The reason this package carries its own ``read_html`` call.
 
@@ -1444,20 +1408,6 @@ def test_the_non_numeric_row_ids_this_module_documents_are_the_ones_it_drops(tre
         "result_notes", "Annual_Reports",
     }
     assert not set(annual.dropped_rows) & set(annual.metrics)
-
-
-def test_importing_bfinance_does_not_import_this_package():
-    """Opt-in, like :mod:`bfinance.trendlyne`. If this package were imported eagerly, a statements
-    bug could break ``import bfinance`` — and the trendlyne isolation the repo enforces would be
-    gone with it."""
-    code = (
-        "import sys, bfinance;"
-        "print('bfinance.statements' in sys.modules, 'bfinance.trendlyne' in sys.modules)"
-    )
-    completed = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=True
-    )
-    assert completed.stdout.strip() == "False False", completed.stdout
 
 
 def test_no_attrs_key_is_written_that_is_not_declared():

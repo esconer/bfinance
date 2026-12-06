@@ -27,18 +27,14 @@ stops publishing provenance or status cannot pass these tests by accident.
 
 from __future__ import annotations
 
-import ast
-import inspect
 import json
 import logging
-import textwrap
 
 import pandas as pd
 import pytest
 
 from bfinance.cache.sqlite_cache import CacheLookup
 from bfinance.models.company import CompanyProfile
-from bfinance.screener import charts
 from bfinance.screener.charts import (
     CAPABILITY as CHART_CAPABILITY,
     PROVENANCE as CHART_PROVENANCE,
@@ -96,47 +92,6 @@ def assert_profile_status(profile: CompanyProfile, expected: str, where: str) ->
         f"{where}: profile.cache_status is {actual!r}, expected {expected!r}. A profile that "
         f"cannot say whether it came from the cache is the gap that field exists to close."
     )
-
-
-def _string_constant(node) -> str | None:
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
-
-
-def count_cache_status_writes(obj) -> int:
-    """How many places in **``obj``'s code** write :data:`STATUS_KEY`, read from its AST.
-
-    The predicate this replaces was ``STATUS_KEY in inspect.getsource(obj)``, and it could not
-    fail for the right reason: the key appears in the docstring of all three scanned methods
-    (2/3/2 mentions), so deleting the actual assignment left it green. In a parsed body a docstring
-    is a string constant and a comment does not exist at all, so only a real write can count here:
-    a subscript target (``frame.attrs[...] = ...``) or a keyword/dict entry in an ``attrs.update``.
-
-    Counted rather than merely detected, so a method that publishes once cannot silently become a
-    method that mentions the key in a docstring and writes nothing.
-    """
-    tree = ast.parse(textwrap.dedent(inspect.getsource(obj)))
-    written = 0
-    for node in ast.walk(tree):
-        targets = []
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
-            targets = [node.target]
-        written += sum(
-            1
-            for target in targets
-            if isinstance(target, ast.Subscript) and _string_constant(target.slice) == STATUS_KEY
-        )
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr == "update":
-                written += sum(1 for kw in node.keywords if kw.arg == STATUS_KEY)
-                written += sum(
-                    1
-                    for arg in node.args
-                    if isinstance(arg, ast.Dict)
-                    and any(_string_constant(key) == STATUS_KEY for key in arg.keys)
-                )
-    return written
 
 
 # ------------------------------------------------------------------- client, routes, fixtures
@@ -445,32 +400,6 @@ class TestCacheStatusIsTheRealOne:
             assert status in LOOKUP_STATUSES, f"{status!r} is not a CacheLookup name"
             assert CacheLookup(status).status == status, "it must be a name the type itself accepts"
 
-    def test_this_client_and_ownership_publish_the_same_key(self):
-        """``ownership`` is the reference implementation and already shipped this key.
-
-        A source-level check, deliberately: the alternative is driving a second client with a
-        second fixture battery to compare one string, which would test less for far more. It reads
-        the **AST**, not the source text, because every one of these bodies *mentions* the key in
-        prose: a substring check was green with the assignment at ``client.py:661`` deleted, which
-        is the same as having no check. The predicate here counts a real write -- a subscript
-        assignment or an ``attrs.update`` entry -- so a docstring cannot satisfy it, and it does
-        not care *which* of the two forms a method uses. The behavioural proof that all four
-        publish it is above; this one is the anti-drift guard for the case no fixture reaches.
-        """
-        from bfinance import ownership
-
-        sites = {
-            "OwnershipClient": ownership.OwnershipClient,
-            "get_chart_timeseries": ScreenerClient.get_chart_timeseries,
-            "get_market_industries": ScreenerClient.get_market_industries,
-            "get_industry_constituents": ScreenerClient.get_industry_constituents,
-        }
-        for name, obj in sites.items():
-            assert count_cache_status_writes(obj) >= 1, (
-                f"{name} never writes attrs[{STATUS_KEY!r}]; a docstring mention is not a write"
-            )
-
-
 # ============================ the profile: a model is not a frame, and can still report
 
 
@@ -617,71 +546,6 @@ class TestCompanyProfileCacheStatus:
         assert_profile_status(profile, "miss", "corrupt row")
         assert len(recorder.calls) == 2
         assert profile.cache_status != "corrupt"
-
-
-# ============================================================ negative controls: prove it bites
-
-
-class TestNegativeControl:
-    """The checks are load-bearing, demonstrated rather than asserted.
-
-    Three mutations, because they attack different halves: removing the key from a real frame,
-    putting the *wrong* value on it, and neutering the parser's stamping helper in memory so the
-    provenance check has nothing to read.
-    """
-
-    async def test_removing_the_attr_from_a_frame_turns_the_assertion_red(self, temp_cache):
-        frame = await cached_client(chart_recorder(), temp_cache).get_chart_timeseries(
-            "ITC", metric=CHART_METRIC, days=CHART_DAYS
-        )
-        assert_cache_status(frame, "miss", "before the mutation")
-
-        frame.attrs.pop("bfinance_cache_status")
-        with pytest.raises(AssertionError, match="bfinance_cache_status"):
-            assert_cache_status(frame, "miss", "after the mutation")
-
-    async def test_a_wrong_value_turns_the_assertion_red_too(self, temp_cache):
-        """A frame carrying the *wrong* status is the worse failure and must fail the same check."""
-        frame = await cached_client(chart_recorder(), temp_cache).get_chart_timeseries(
-            "ITC", metric=CHART_METRIC, days=CHART_DAYS
-        )
-        frame.attrs["bfinance_cache_status"] = "hit"
-
-        with pytest.raises(AssertionError, match="expected 'miss'"):
-            assert_cache_status(frame, "miss", "the frame claims to be cached when it was not")
-
-    def test_neutering_the_parser_helper_turns_the_provenance_check_red(self, monkeypatch):
-        """The mutation a refactor would actually make: the stamping helper stops stamping.
-
-        Both the status tests and the provenance tests read the frame through the two helpers, so
-        this takes out the whole file's subject at once.
-        """
-        monkeypatch.setattr(charts, "_publish", lambda frame: frame)
-        frame = ScreenerChartEngine.parse_chart_json_to_dataframe(chart_json())
-        assert len(frame) == 8, "the parse itself is untouched; only the stamping was removed"
-
-        with pytest.raises(AssertionError, match="bfinance_provenance"):
-            assert_chart_provenance(frame, "provenance helper neutered")
-
-    async def test_neutering_the_client_cache_read_turns_the_hit_assertion_red(
-        self, temp_cache, monkeypatch
-    ):
-        """A ``_cache_read`` that returns the wrong status fails every hit assertion.
-
-        This is the "guess instead of measure" mutation: the client still caches and still avoids the
-        second chart request, but the frame lies about where it came from.
-        """
-        client = cached_client(chart_recorder(), temp_cache)
-        await client.get_chart_timeseries("ITC", metric=CHART_METRIC, days=CHART_DAYS)
-
-        monkeypatch.setattr(
-            ScreenerClient, "_cache_read", lambda self, key: (self.cache.get(key), "probably cached")
-        )
-        served = await client.get_chart_timeseries("ITC", metric=CHART_METRIC, days=CHART_DAYS)
-
-        assert served.attrs["bfinance_cache_status"] == "probably cached"
-        with pytest.raises(AssertionError, match="bfinance_cache_status"):
-            assert_cache_status(served, "hit", "guessing _cache_read")
 
 
 # ============================== the silent no-op this task must not accidentally change

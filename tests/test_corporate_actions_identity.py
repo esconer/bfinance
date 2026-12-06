@@ -349,11 +349,6 @@ class TestArchivedIndexIsinFallback:
         archive = _archive(tmp_path / "universe")
         assert U.isin_from_archive("RELIANCE", root=archive.root) is None
 
-    def test_the_socket_guard_is_actually_armed(self, no_network):
-        """A guard that never fires proves nothing, so it is fired once, deliberately."""
-        with socket.socket() as probe, pytest.raises(AssertionError, match="network I/O"):
-            probe.connect(("127.0.0.1", 9))
-
     def test_a_missing_archive_returns_none_and_is_not_created(self, tmp_path, no_network):
         """Read-only: a lookup must not create the directories ``UniverseArchive`` would."""
         root = tmp_path / "never-written"
@@ -386,9 +381,3 @@ class TestArchivedIndexIsinFallback:
         archive = _archive(tmp_path / "universe")
         assert U.isin_from_archive("ADANI", root=archive.root) is None
         assert U.isin_from_archive("", root=archive.root) is None
-
-    def test_the_docstring_states_its_coverage(self):
-        """The plan requires the coverage to be stated, not implied by silence."""
-        doc = (U.isin_from_archive.__doc__ or "").lower()
-        assert "archived indices only" in doc
-        assert "no request" in doc

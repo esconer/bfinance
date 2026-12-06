@@ -199,7 +199,13 @@ def test_the_same_property_answers_with_the_flag_on(on):
 # ================================================================ degradation
 
 
-def test_a_failed_fetch_returns_an_empty_frame_and_records_the_cause(on, recorder):
+def test_a_failed_fetch_returns_an_empty_frame_and_records_the_cause(
+    on, recorder, monkeypatch: pytest.MonkeyPatch
+):
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(tl.asyncio, "sleep", _noop_sleep)
     recorder.overrides[INSIDER] = httpx.Response(500, text="server error")
 
     frame = on.insider_transactions

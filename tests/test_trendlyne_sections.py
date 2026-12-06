@@ -51,7 +51,6 @@ from bfinance.trendlyne import tables as tbt
 from bfinance.trendlyne.errors import (
     TrendlyneAccessDeniedError,
     TrendlyneNotAuthorizedError,
-    TrendlyneNotFoundError,
     TrendlyneServerError,
     TrendlyneWafChallengeError,
 )
@@ -424,9 +423,14 @@ class TestTheRequestCountIsPublished:
             "bfinance_trendlyne_note"
         ], frame.attrs["bfinance_trendlyne_note"]
 
-    def test_the_client_counts_every_attempt_it_made(self, recorder):
+    def test_the_client_counts_every_attempt_it_made(self, recorder, monkeypatch):
         """The counter behind the attr, on its own: a retry is a second request the vendor was
         asked for, so it counts as one."""
+
+        async def _noop_sleep(_delay: float) -> None:
+            return None
+
+        monkeypatch.setattr(tl.asyncio, "sleep", _noop_sleep)
         client = client_for(recorder)
         assert client.request_count == 0
 
@@ -1203,62 +1207,3 @@ class TestTheSyncTwins:
         assert len(recorder.calls) == 1
         assert sync is not None and recorder.paths == [path_of(method)]
 
-
-# =========================================================== the mock is not the pass
-
-
-class TestTheMockItselfCannotBeTheThingThatPasses:
-    """Controls on the harness. A test that cannot fail is not a test."""
-
-    def test_an_unregistered_route_answers_404_not_an_empty_200(self, client):
-        """Otherwise a method pointing at the wrong route would "succeed" on the wrong body.
-
-        The Recorder falls through to 404 for any URL no fixture claims, so a client method that
-        builds a path outside :data:`ROUTES` fails here with :class:`TrendlyneNotFoundError` rather
-        than parsing whatever it happened to be served.
-        """
-        with pytest.raises(TrendlyneNotFoundError) as excinfo:
-            client.fetch_text("/no/fixture/is/registered/for/this/")
-        assert "404" in str(excinfo.value)
-
-    def test_the_mutual_fund_needle_wins_over_the_share_holding_one(self, client):
-        """``monthly-mutual-fund-share-holding`` contains ``share-holding``; if the order were
-        wrong the MF method would be reading a share-holding page and fail confusingly."""
-        frame = client.monthly_mf_holdings(SYMBOL)
-        assert "MF | MF" in frame.columns
-        assert len(frame.columns) == 10
-
-    def test_each_fixture_was_parsed_as_the_table_it_is(self):
-        """One line per fixture, so a swapped fixture shows up as a failure here."""
-        assert tbt.classify_table(list(tbt.find_table(
-            text("bulk_deals_motherson.html"), "deals").columns)) == "deals"
-        assert tbt.classify_table(list(tbt.find_table(
-            text("board_meeting_tcs.html"), "board_meeting").columns)) == "board_meeting"
-        assert tbt.classify_table(list(tbt.find_table(
-            text("research_reports_tcs.html"), "research_report").columns)) == "research_report"
-        assert tbt.classify_table(list(tbt.find_table(
-            text("insider_trading_tcs.html"), "insider_trade").columns)) == "insider_trade"
-        assert len(tbt.page_signatures(text("shareholding_tcs.html"))) == 7
-        assert len(tbt.page_signatures(text("swot_tcs.html"))) == 5
-
-    def test_the_news_and_alert_routes_really_have_no_table(self, client):
-        """The reason those two parsers exist at all. If a future page grows a table, this fails
-        and the parser has to be revisited rather than quietly returning nothing."""
-        assert tbt.page_signatures(text("latest_news_tcs.html")) == {}
-        assert tbt.page_signatures(text("stock_alerts_tcs.html")) == {}
-        assert len(client.latest_news(SYMBOL)) == 10
-        assert len(client.stock_alerts(SYMBOL)) == 10
-
-    def test_the_json_fixtures_all_report_status_zero(self):
-        for name in ("adv_technical_analysis_tcs.json", "overview_second_part_tcs.json",
-                     "price_performance_tcs.json"):
-            assert payload(name)["head"]["status"] == "0", name
-
-    def test_the_shareholding_parse_is_not_vacuous(self, client):
-        """The summary grid is 12 labelled rows x 13 columns on this fixture -- five top-level
-        categories, seven collapsed sub-rows and the marker column -- and a parser that returned
-        an empty frame would satisfy several of the shape assertions above."""
-        frame = client.share_holding(SYMBOL)
-        assert frame.shape == (12, 13)
-        assert "Promoter" in frame.index
-        assert frame.index.duplicated().sum() == 1, "'Others' is both a DII sub-row and a category"

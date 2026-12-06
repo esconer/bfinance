@@ -508,3 +508,42 @@ def test_yfinance_batch_download_matrix():
     assert isinstance(df_tick, pd.DataFrame)
     assert isinstance(df_tick.columns, pd.MultiIndex)
     assert "RELIANCE" in df_tick.columns.levels[0]
+
+
+@pytest.mark.live
+def test_invalid_ticker_graceful_handling():
+    """Verify invalid/delisted tickers do not crash the application and return clean empty structures."""
+    # 1. Default mode (raise_errors=False)
+    t = Ticker("NONEXISTENT_TICKER_9999", raise_errors=False)
+    assert t.financials.empty
+    assert t.balance_sheet.empty
+    assert t.cash_flow.empty
+    assert t.shareholding.empty
+    assert t.history(period="5d").empty
+    assert isinstance(t.info, dict)
+
+    # 2. Strict mode (raise_errors=True)
+    with pytest.raises(Exception):
+        t_strict = Ticker("NONEXISTENT_TICKER_9999", raise_errors=True)
+        _ = t_strict.financials
+
+
+@pytest.mark.live
+def test_stock_vs_etf_structural_parity():
+    """Verify distinct behavioral differences between individual equities (MOTHERSON) and ETFs (MIDCAPIETF)."""
+    # 1. Stock: MOTHERSON
+    motherson = Ticker("MOTHERSON")
+    assert motherson.info["quoteType"] == "EQUITY"
+    assert motherson.fast_info.last_price > 0
+    assert not motherson.financials.empty
+    assert not motherson.shareholding.empty
+    assert len(motherson.concalls) > 0
+
+    # 2. ETF: MIDCAPIETF
+    etf = Ticker("MIDCAPIETF")
+    assert etf.info["quoteType"] == "ETF"
+    assert etf.fast_info.last_price > 0
+    assert etf.financials.empty  # ETFs do not have company P&L statements
+    hist_e = etf.history(period="5d")
+    assert not hist_e.empty
+    assert "Close" in hist_e.columns

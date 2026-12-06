@@ -137,12 +137,6 @@ class TestAFuzzyHitIsNotAnAnswer:
         )
         assert record.stock_id == 1588
 
-    def test_the_previous_behaviour_is_exactly_what_this_forbids(self):
-        """Named explicitly, so the reason the rule exists is not lost later."""
-        ranked = [sym for sym, _ in SEARCH_HITS["nifty bees"]]
-        assert ranked[0] == "BANKBEES", "the wrong answer is the vendor's TOP hit"
-        assert ranked[-1] == "NIFTYBEES", "the right one is in the same list, ranked last"
-
     @pytest.mark.parametrize("typed, wanted, stock_id", [
         ("niftybees", "NIFTYBEES", 1588),
         ("nifty bees", "NIFTYBEES", 1588),

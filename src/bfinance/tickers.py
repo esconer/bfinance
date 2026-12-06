@@ -2,14 +2,19 @@
 Tickers container for managing groups of tickers matching yfinance.Tickers.
 """
 
+import asyncio
+import logging
+from collections.abc import Sequence
 from datetime import datetime
-from typing import Sequence, Union
 
 import pandas as pd
 
-from bfinance.download import download
+from bfinance.download import _all_nan_frame, download
+from bfinance.market.ohlcv import OHLCVEngine
 from bfinance.ticker import Ticker
 from bfinance.utils.symbols import normalize_symbol
+
+logger = logging.getLogger(__name__)
 
 
 class Tickers:
@@ -19,7 +24,7 @@ class Tickers:
 
     def __init__(
         self,
-        tickers: Union[str, list[str]],
+        tickers: str | list[str],
         cache_ttl_hours: float = 24.0,
         timeout: float = 15.0,
         proxy: str | None = None,
@@ -122,8 +127,8 @@ class Tickers:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Union[str, datetime] | None = None,
-        end: Union[str, datetime] | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
         actions: bool = True,
         auto_adjust: bool = True,
         group_by: str = "column",
@@ -158,12 +163,137 @@ class Tickers:
             **kwargs,
         )
 
+    async def history_async(
+        self,
+        period: str = "1mo",
+        interval: str = "1d",
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
+        actions: bool = True,
+        auto_adjust: bool = True,
+        group_by: str = "column",
+        max_concurrency: int = 5,
+        source: str | None = None,
+        sources: Sequence[str] | None = None,
+        raise_errors: bool = False,
+        **kwargs,
+    ) -> pd.DataFrame:
+        """
+        Concurrently fetch historical OHLCV data for all tickers via ``Ticker.history_async()``.
+
+        Uses ``asyncio.gather`` with bounded concurrency (``asyncio.Semaphore(max_concurrency)``)
+        and isolates per-ticker failures into all-NaN columns (matching :meth:`history` /
+        :func:`bfinance.download`) unless ``raise_errors=True``.
+        """
+        if not isinstance(group_by, str) or group_by.lower() not in ("column", "ticker"):
+            raise ValueError(f"group_by must be 'column' or 'ticker', got {group_by!r}")
+
+        if not self.symbols:
+            return pd.DataFrame()
+
+        multi_level_index = bool(kwargs.pop("multi_level_index", self.multi_level_index))
+        back_adjust = bool(kwargs.get("back_adjust", False))
+        timeout = int(kwargs.pop("timeout", int(self._timeout)))
+        # Remove batch-only kwargs not accepted by Ticker.history_async
+        kwargs.pop("threads", None)
+        kwargs.pop("proxy", None)
+        kwargs.pop("progress", None)
+
+        sem = asyncio.Semaphore(max(1, int(max_concurrency)))
+
+        # Build ordered (raw_symbol, Ticker) pairs matching self.symbols
+        pairs: list[tuple[str, Ticker]] = []
+        for sym in self.symbols:
+            pairs.append((sym, self[sym]))
+
+        async def _fetch_one(sym: str, ticker_obj: Ticker) -> tuple[str, pd.DataFrame]:
+            async with sem:
+                df = await ticker_obj.history_async(
+                    period=period,
+                    interval=interval,
+                    start=start,
+                    end=end,
+                    actions=actions,
+                    auto_adjust=auto_adjust,
+                    timeout=timeout,
+                    raise_errors=raise_errors,
+                    source=source,
+                    sources=sources,
+                    **kwargs,
+                )
+                return sym, df
+
+        results = await asyncio.gather(
+            *(_fetch_one(sym, t_obj) for sym, t_obj in pairs),
+            return_exceptions=True,
+        )
+
+        empty_columns = OHLCVEngine._history_columns(
+            auto_adjust=auto_adjust, back_adjust=back_adjust, actions=actions
+        )
+
+        def _yf_naive(frame: pd.DataFrame) -> pd.DataFrame:
+            if isinstance(frame.index, pd.DatetimeIndex) and frame.index.tz is not None:
+                frame = frame.copy()
+                frame.index = frame.index.tz_localize(None)
+            return frame
+
+        def _empty_dt_frame() -> pd.DataFrame:
+            empty = _all_nan_frame(empty_columns)
+            empty.index = pd.DatetimeIndex([], name="Date")
+            return empty
+
+        data_frames: dict[str, pd.DataFrame] = {}
+        first_error: BaseException | None = None
+        for (sym, _), res in zip(pairs, results):
+            if isinstance(res, (NotImplementedError, ValueError)):
+                raise res
+            if isinstance(res, BaseException):
+                logger.warning(
+                    "Tickers.history_async: %s failed: %s: %s",
+                    sym,
+                    type(res).__name__,
+                    res,
+                )
+                if first_error is None:
+                    first_error = res
+                data_frames[sym.upper()] = _empty_dt_frame()
+                continue
+            _, df = res
+            if df is None or df.empty:
+                data_frames[sym.upper()] = _empty_dt_frame()
+            else:
+                data_frames[sym.upper()] = _yf_naive(df)
+
+        if first_error is not None and raise_errors:
+            raise first_error
+
+        if not data_frames:
+            return pd.DataFrame()
+
+        if len(pairs) == 1 and not multi_level_index:
+            flat = data_frames[pairs[0][0].upper()].copy()
+            flat = flat.reindex(sorted(flat.columns), axis=1)
+            return _yf_naive(flat)
+
+        if group_by.lower() == "ticker":
+            combined = pd.concat(data_frames, axis=1)
+            combined = combined.sort_index(axis=1)
+            combined.columns.names = ["Ticker", "Price"]
+            return _yf_naive(combined)
+
+        combined = pd.concat(data_frames, axis=1)
+        combined.columns = combined.columns.swaplevel(0, 1)
+        combined = combined.sort_index(axis=1)
+        combined.columns.names = ["Price", "Ticker"]
+        return _yf_naive(combined)
+
     def download(
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Union[str, datetime] | None = None,
-        end: Union[str, datetime] | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
         actions: bool = True,
         auto_adjust: bool = True,
         group_by: str = "column",

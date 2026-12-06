@@ -42,7 +42,7 @@ migration.
 import pandas as pd
 import pytest
 
-import yfinance as yf
+yf = pytest.importorskip("yfinance")
 
 YFINANCE_VERSION = getattr(yf, "__version__", "unknown")
 TICKER = "RELIANCE.NS"

@@ -17,6 +17,11 @@ from bfinance.lake.client import _LIVE_PUBLIC_UA, LakeClient
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def _no_host_pacing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("bfinance.utils.pacing.pace_host_sync", lambda url, interval_ms: None)
+
+
 def _make_resp(status_code: int = 200, *, json_data=None, text: str = "") -> MagicMock:
     resp = MagicMock()
     resp.status_code = status_code

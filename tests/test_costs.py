@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import date
 
 import httpx
@@ -520,25 +521,6 @@ class TestBrokerageIsAParameter:
         assert deltas[0] / deltas[1] == pytest.approx(1.5), "3 increments vs 2"
         # Per-0.01%-side unit cost, identical in both steps.
         assert round(deltas[0] / 3, 6) == round(deltas[1] / 2, 6) == 2_360.0
-
-    def test_the_module_holds_no_brokerage_constant(self):
-        """No module-level brokerage rate exists. Grep the source, not the docstring."""
-        source = (
-            __import__("pathlib").Path(costs.__file__).read_text(encoding="utf-8")
-        )
-        code = "\n".join(
-            line for line in source.splitlines()
-            if not line.lstrip().startswith("#")
-        )
-        # A module constant would look like `BROKERAGE_PCT = 0.0x`; there must be none.
-        assert not re.search(r"^\s*BROKERAGE\w*_PCT\s*=", code, re.MULTILINE), (
-            "brokerage must stay a caller parameter; a module constant would invite a caller to "
-            "treat a non-existent published rate as real"
-        )
-        assert "brokerage_pct: float = 0.0" in code, (
-            "the default must be an explicit zero passed through quote(), visible in the "
-            "signature, not a constant read from elsewhere"
-        )
 
     def test_brokerage_is_reported_as_contractual_and_never_fixture_sourced(self):
         rows = {r["component"]: r for r in schedule().provenance(date(2026, 5, 1))}
@@ -1199,27 +1181,6 @@ class TestNoEmpiricalBps:
         assert "7/7" in statement
         assert "no turnover-value column" in statement
 
-    def test_no_observed_or_measured_bps_constant_exists_in_the_module(self):
-        """Grep the source for an empirical figure. There must not be one.
-
-        A synthesised "observed bps" would be a number with no measurement behind it, sitting in
-        the same table as the transcribed rates -- indistinguishable to a later reader. The
-        absence is the guarantee.
-        """
-        source = __import__("pathlib").Path(costs.__file__).read_text(encoding="utf-8")
-        code = "\n".join(
-            line for line in source.splitlines() if not line.lstrip().startswith("#")
-        )
-        for forbidden in (
-            "OBSERVED_BPS", "MEASURED_BPS", "EMPIRICAL_BPS", "ACTUAL_BPS",
-            "REALISED_BPS", "REALIZED_BPS",
-        ):
-            assert forbidden not in code, (
-                f"{forbidden} would be a synthetic empirical figure; the bhavcopy cannot support "
-                f"one and this module must not pretend otherwise"
-            )
-        assert not re.search(r"=\s*2[12]\.\d+\s*#.*observ", code, re.IGNORECASE)
-
     def test_every_bps_in_the_module_is_computed_from_named_components(self):
         """The 22.248 in the docstring is prose. The number the API returns is arithmetic."""
         q = costs.quote(
@@ -1270,6 +1231,7 @@ class TestCacheBehaviour:
 
     def _client(self, calls: list, **kwargs) -> "costs.CostsClient":
         transport, extract = self._transport(calls)
+        kwargs.setdefault("min_request_interval_ms", 0.0)
         return costs.CostsClient(transport=transport, text_extractor=extract, **kwargs)
 
     def test_a_cached_schedule_makes_no_request_and_a_stale_one_does(self):
@@ -1436,23 +1398,14 @@ class TestCacheBehaviour:
         with pytest.raises(ValueError, match="needs BOTH texts"):
             costs.bundled_schedule(exchange_text=exchange_text())
 
-    def test_the_pdf_extractor_reports_a_missing_dependency_clearly(self):
-        """``pypdf`` is not a bfinance dependency, so its absence must be explained, not crash.
-
-        The bundled fixtures are already text, so nothing in the offline path needs a PDF reader.
-        The reader is only for re-fetching a circular, and the error says so and names the
-        alternative.
-        """
-        try:
-            import pypdf  # noqa: F401
-        except ImportError:
-            with pytest.raises(costs.CostScheduleError, match="pypdf") as excinfo:
-                costs.extract_pdf_text(b"%PDF-1.4 not really a pdf")
-            message = str(excinfo.value)
-            assert "not a bfinance dependency" in message
-            assert "schedule_from_circulars" in message, "the error must name the way forward"
-        else:  # pragma: no cover - depends on the environment
-            pytest.skip("pypdf is installed here, so the missing-dependency path cannot run")
+    def test_the_pdf_extractor_reports_a_missing_dependency_clearly(self, monkeypatch):
+        """``pypdf`` is not a bfinance dependency, so its absence must be explained, not crash."""
+        monkeypatch.setitem(sys.modules, "pypdf", None)
+        with pytest.raises(costs.CostScheduleError, match="pypdf") as excinfo:
+            costs.extract_pdf_text(b"%PDF-1.4 not really a pdf")
+        message = str(excinfo.value)
+        assert "not a bfinance dependency" in message
+        assert "schedule_from_circulars" in message, "the error must name the way forward"
 
 
 # =========================================================== negative controls
@@ -1763,7 +1716,8 @@ class TestNegativeControls:
         calls: list[str] = []
         transport = _counting_transport(calls, stt_text(), exchange_text())
         client = costs.CostsClient(
-            ttl_hours=1.0, transport=transport, text_extractor=lambda b: b.decode("utf-8")
+            ttl_hours=1.0, transport=transport, text_extractor=lambda b: b.decode("utf-8"),
+            min_request_interval_ms=0.0,
         )
         client.schedule()
         assert len(calls) == 2

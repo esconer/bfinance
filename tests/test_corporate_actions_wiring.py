@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import bfinance
 from bfinance.market import corporate as corporate_mod
 from bfinance.market import ohlcv as ohlcv_mod
 from bfinance.market.corporate import (
@@ -37,6 +38,13 @@ from bfinance.models.statements import FinancialStatement
 from bfinance.nse import corporate_actions as ca
 
 FIXTURES = Path(__file__).parent / "fixtures" / "corporate_actions"
+
+
+@pytest.fixture(autouse=True)
+def _live_only_policy():
+    bfinance.configure(policy="live_only")
+    yield
+    bfinance.reset_config()
 
 
 def load(name: str):

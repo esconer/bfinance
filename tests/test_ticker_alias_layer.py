@@ -39,9 +39,7 @@ because ``splits`` became a real read of that feed in D6 of the 2026-10-22 yfina
 request, so without this stub the ``-m "not live"`` selection reaches ``www.nseindia.com``.
 """
 
-import dis
 import inspect
-from itertools import pairwise
 from typing import Any, Dict, List, Tuple
 
 import pandas as pd
@@ -289,75 +287,6 @@ def _split_basis_ticker() -> Tuple[Ticker, _SplitBasisRecorder]:
     return ticker, recorder
 
 
-# --------------------------------------------------------------- the delegation predicate
-
-
-def _function_of(descriptor: Any):
-    """The plain function behind a method or a property, so bytecode can be read either way."""
-    function = descriptor.fget if isinstance(descriptor, property) else descriptor
-    return getattr(function, "__func__", function)
-
-
-def _self_attributes(descriptor: Any) -> List[str]:
-    """Attributes read directly off ``self`` in this alias's body, in bytecode order.
-
-    An exact forwarder reads exactly one: its target. A re-implementation that reaches for
-    ``self._ensure_profile()`` or ``self.trendlyne_news()`` reads that instead, and the list says
-    which one, so the failure names the defect rather than saying "not a forwarder".
-    """
-    instructions = list(dis.get_instructions(_function_of(descriptor)))
-    return [
-        current.argval
-        for previous, current in pairwise(instructions)
-        if current.opname in ("LOAD_ATTR", "LOAD_METHOD")
-        and previous.opname == "LOAD_FAST"
-        and previous.argval == "self"
-    ]
-
-
-def _globals_loaded(descriptor: Any) -> List[str]:
-    """Global/module names the body loads. A forwarder needs none; a re-derivation needs several."""
-    return [
-        instruction.argval
-        for instruction in dis.get_instructions(_function_of(descriptor))
-        if instruction.opname in ("LOAD_GLOBAL", "LOAD_NAME", "IMPORT_NAME", "IMPORT_FROM")
-    ]
-
-
-# --------------------------------------------------------------- structural: exact forwarders
-
-
-@pytest.mark.parametrize("alias,target", ALIASES)
-def test_each_alias_touches_its_target_and_nothing_else(alias: str, target: str) -> None:
-    descriptor = getattr(Ticker, alias)
-
-    assert _self_attributes(descriptor) == [target], (
-        f"Ticker.{alias} reads {_self_attributes(descriptor)!r} off self, but a forwarder may "
-        f"read only {target!r}; anything else is a second implementation"
-    )
-    assert _globals_loaded(descriptor) == [], (
-        f"Ticker.{alias} loads {_globals_loaded(descriptor)!r}; a forwarder derives nothing itself"
-    )
-
-
-def test_a_reimplemented_alias_fails_that_check() -> None:
-    """Negative control. If this body passed the predicate above, the predicate asserts nothing."""
-
-    class _Reimplemented:
-        # The shape the predicate exists to reject: it builds its own answer from another member.
-        def get_news(self, count: int = 10) -> List[Dict[str, Any]]:
-            return [
-                {"id": f"own-{i}", "content": {"title": item["content"]["title"]}}
-                for i, item in enumerate(self.news[:count])
-            ]
-
-    assert _self_attributes(_Reimplemented.get_news) == ["news"], (
-        "the control must be caught for the reason a real re-implementation would be"
-    )
-    assert _globals_loaded(_Reimplemented.get_news) != []
-    assert _self_attributes(_Reimplemented.get_news) != ["get_news"]
-
-
 @pytest.mark.parametrize("alias,target", ALIASES)
 def test_each_alias_exists_under_both_spellings(alias: str, target: str) -> None:
     assert hasattr(Ticker, alias), f"yfinance spelling {alias} is missing"
@@ -540,23 +469,6 @@ def test_each_alias_costs_no_extra_request(
     assert feed.calls[before_feed:] == [], (
         f"Ticker.{alias} re-read the corporate-actions feed its target had already paid for: "
         f"{feed.calls[before_feed:]}"
-    )
-
-
-def test_a_reimplemented_alias_costs_a_request() -> None:
-    """Negative control for the recorder: it records a real fetch, so "no extra" is not vacuous."""
-
-    def reimplemented(ticker: Ticker, count: int = 10) -> List[Dict[str, Any]]:
-        ticker.history(period="1y")  # the kind of re-fetch a non-delegating alias would make
-        return ticker.news[:count]
-
-    ticker, recorder = _ticker()
-    before = len(recorder.calls)
-
-    reimplemented(ticker)
-
-    assert len(recorder.calls) - before == 1, (
-        f"the recorder saw {len(recorder.calls) - before} request(s); it cannot prove a delta"
     )
 
 

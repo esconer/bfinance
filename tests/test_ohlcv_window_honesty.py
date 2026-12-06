@@ -248,8 +248,9 @@ async def test_the_detail_names_the_requested_window_start_not_just_the_floor(ar
         "when they share one cache row"
     )
     # 5y is 1825 days back and 10y is 3652, so the two requested starts are five years apart.
-    assert "2021" in five_detail, five_detail
-    assert "2016" in ten_detail, ten_detail
+    now = pd.Timestamp.now(tz="Asia/Kolkata").date()
+    assert str((now - pd.Timedelta(days=1825)).year) in five_detail, five_detail
+    assert str((now - pd.Timedelta(days=3652)).year) in ten_detail, ten_detail
 
 
 async def test_the_log_line_and_the_attrs_carry_the_same_sentence(archive, caplog):

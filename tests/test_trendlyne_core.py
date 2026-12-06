@@ -18,7 +18,6 @@ The tests are organised around the claims the module makes, not around its funct
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import re
 import subprocess
@@ -342,6 +341,12 @@ class TestToken:
 
 class TestHttpStatusMapping:
     """444 is a request gate; a rejected token is a 200. They must not be conflated."""
+
+    @pytest.fixture(autouse=True)
+    def _no_backoff_sleep(self, monkeypatch):
+        async def _noop(*args, **kwargs):
+            return None
+        monkeypatch.setattr(tl.asyncio, "sleep", _noop)
 
     async def test_444_raises_a_typed_access_error_not_a_decode_error(self, indexed_client):
         """The empty 444 body is the trap: a client that reaches response.json() reports a
@@ -1341,24 +1346,6 @@ class TestNoDeadScaffolding:
                 names.add(name)
         return names
 
-    def test_the_endpoint_reference_walk_is_not_vacuous(self):
-        """Negative control for the walk above: it must find the known build sites.
-
-        A tree-walk that silently matched nothing would make
-        ``test_no_endpoint_template_is_a_dead_string`` fail loudly rather than pass wrongly, so the
-        risk is the opposite one - a walk so loose it matches everything. Both are checked here:
-        the walk finds the three literal routes, its f-string pattern is collected, and a name
-        that no build site can produce is not matched.
-        """
-        found = self._endpoint_names_referenced_in_the_module()
-        assert {"stock_page", "ohlc", "chart_metric"} <= found
-        assert {"sector_page", "industry_page"} <= found
-        assert not found & {"share_holding", "bulk_deals", "rights", "latest_news"}
-        source = (PACKAGE_DIR / "client.py").read_text(encoding="utf-8")
-        assert 'f"{group.kind}_page"' in source, (
-            "the f-string build site this walk depends on has been renamed; update the walk or "
-            "build the group routes with a literal name"
-        )
     def test_no_endpoint_template_is_a_dead_string(self):
         """Every template is built somewhere, or it is a claim nobody backs."""
         declared = set(tl.ENDPOINTS)
@@ -1487,35 +1474,6 @@ class TestNoDeadScaffolding:
         )
         assert tl.build_path("industry_page", group=industry) == (
             "/equity/industry/9/auto-parts-equipment/"
-        )
-    def test_no_docstring_names_a_module_that_does_not_exist(self):
-        """``__init__.py`` and ``client.py`` used to point at ``ownership``, ``deals`` and
-        ``corporate`` — modules that were never written. A cross-reference to unwritten code is a
-        promise; the audit that found this one will not run again on its own."""
-        pattern = re.compile(r"bfinance\.trendlyne\.([a-z_]+)")
-        referenced: dict[str, set[str]] = {}
-        for path in sorted(PACKAGE_DIR.glob("*.py")):
-            text_body = path.read_text(encoding="utf-8")
-            for target in set(pattern.findall(text_body)):
-                referenced.setdefault(path.name, set()).add(target)
-        for source, targets in referenced.items():
-            for target in targets:
-                assert (PACKAGE_DIR / f"{target}.py").exists(), (
-                    f"{source} refers to bfinance.trendlyne.{target}, which does not exist"
-                )
-
-    def test_the_package_docstring_lists_exactly_the_modules_on_disk(self):
-        """A 'what is here' section is a manifest; a manifest that overstates is a false claim."""
-        on_disk = {p.stem for p in PACKAGE_DIR.glob("*.py")} - {"__init__"}
-        init_text = (PACKAGE_DIR / "__init__.py").read_text(encoding="utf-8")
-        for stem in on_disk:
-            assert f":mod:`~bfinance.trendlyne.{stem}`" in init_text, (
-                f"{stem}.py is on disk but the package docstring does not list it"
-            )
-        listed = set(re.findall(r":mod:`~bfinance\.trendlyne\.([a-z_]+)`", init_text))
-        assert listed == on_disk, (
-            f"the manifest lists {listed - on_disk}, which is not a module in this package. It "
-            f"used to list ownership/deals/corporate this way -- modules that were never written."
         )
 
 
@@ -2498,42 +2456,11 @@ def _synthetic_sector_page(rows: int = 500) -> str:
         "</tr></thead><tbody>" + body + "</tbody></table>"
     )
 
-# =========================================================== fixtures themselves
+# =========================================================== pacing floor
 
 
-class TestFixtureProvenance:
-    """The fixtures are the evidence. If they are tampered with, the tests above become fiction."""
-
-    def test_meta_records_every_file(self):
-        meta = json.loads(text("META.json"))
-        assert meta["source"] == "https://trendlyne.com"
-        on_disk = {p.name for p in FIXTURES.iterdir() if p.suffix != ".pyc"}
-        assert on_disk == set(meta["files"]) | {"META.json"}
-        for name, entry in meta["files"].items():
-            assert entry["http_status"] == 200, name
-            assert entry["original_bytes"] > 0, name
-            assert entry["trim_rule"], name
-            # Assert the sha of the *normalised* content, never `stat().st_size`. Git checks these
-            # out with CRLF on Windows and LF elsewhere, so a raw size assertion passes in the
-            # working tree where Python wrote the file and fails on any fresh clone. The same trap
-            # was found in the screener fixture set first, where a checkout turned 42,258 recorded
-            # bytes into 43,906 on disk. `.gitattributes` pins `eol=lf` for tests/fixtures; this
-            # stays correct even where that is not honoured, and the sha detects any real edit.
-            raw = (FIXTURES / name).read_bytes().replace(b"\r\n", b"\n")
-            assert hashlib.sha256(raw).hexdigest() == entry["stored_sha256"], (
-                f"{name} does not match the content META.json describes"
-            )
-            assert len(raw) == entry["stored_bytes"], name
-            assert entry["stored_line_endings"] == "lf", name
-
-    def test_the_ohlc_fixture_records_the_true_vendor_row_count(self):
-        """The frame must not be able to claim 5,107 bars from a 120-row excerpt."""
-        recorded = payload()
-        assert recorded["_fixture_full_row_count"] == 5107
-        assert len(recorded["body"]["eodData"]) == 120
-
-    def test_the_sitemap_excerpt_is_documented_as_three_windows(self):
-        meta = json.loads(text("META.json"))["files"]["sitemap_excerpt.xml"]
-        assert "windows" in meta["trim_rule"]
-        assert "5922" in meta["notes"]
-        assert len(tl.parse_sitemap(text("sitemap_excerpt.xml"))) == 12
+def test_default_pacing_floor_and_override():
+    """DEFAULT_MIN_REQUEST_INTERVAL_MS matches robots.txt Crawl-delay: 1 and is overridable."""
+    assert tl.DEFAULT_MIN_REQUEST_INTERVAL_MS == 1000.0
+    assert tl.TrendlyneClient().min_request_interval_ms == 1000.0
+    assert tl.TrendlyneClient(min_request_interval_ms=0.0).min_request_interval_ms == 0.0

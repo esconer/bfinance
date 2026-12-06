@@ -478,3 +478,34 @@ def test_trendlyne_http_error_mapping_444_waf_and_non_json():
     )
     with pytest.raises(TrendlyneSchemaError, match="non-JSON"):
         tc_bad_json.fetch_json("/equity/overview-second-part/1127/?format=json")
+
+
+def test_empty_option_chain_is_a_zero_row_frame_not_a_frame_of_zeros():
+    """DerivativesEngine.empty_option_chain returns zero-row (0, 13) frames with YF_CHAIN_COLUMNS."""
+    from bfinance.market.derivatives import YF_CHAIN_COLUMNS, DerivativesEngine
+
+    chain = DerivativesEngine.empty_option_chain()
+
+    for side, frame in (("calls", chain.calls), ("puts", chain.puts)):
+        assert frame.shape == (0, 13), f"{side} is {frame.shape}, expected a zero-row (0, 13) frame"
+        assert int(frame.notna().sum().sum()) == 0, f"{side} has non-null cells; it must be empty"
+        assert list(frame.columns) == YF_CHAIN_COLUMNS, f"{side} lost its yfinance columns"
+    assert len(YF_CHAIN_COLUMNS) == 13, "the (0, 13) shape and the column list disagree"
+
+
+def test_get_upcoming_expiries_returns_only_future_thursdays():
+    """DerivativesEngine.get_upcoming_expiries returns 3 or 4 strictly ascending future Thursdays."""
+    from datetime import datetime
+    from bfinance.market.derivatives import DerivativesEngine
+
+    expiries = DerivativesEngine.get_upcoming_expiries()
+    today = datetime.today().date()
+    parsed = [datetime.strptime(e, "%Y-%m-%d") for e in expiries]
+
+    assert expiries, "no expiries returned at all"
+    for raw, when in zip(expiries, parsed):
+        assert when.strftime("%A") == "Thursday", f"{raw} is a {when.strftime('%A')}"
+        assert when.date() >= today, f"{raw} is in the past (today is {today})"
+    assert len(set(expiries)) == len(expiries), f"duplicate expiry dates: {expiries}"
+    assert parsed == sorted(parsed), f"expiry dates are not ascending: {expiries}"
+    assert 3 <= len(expiries) <= 4, f"expected 3 or 4 expiries, got {len(expiries)}: {expiries}"

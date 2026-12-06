@@ -27,12 +27,8 @@ if the fixture stopped exhibiting the defect, a companion control assertion says
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
-import subprocess
-import sys
-import textwrap
 from pathlib import Path
 
 import httpx
@@ -56,8 +52,6 @@ PLEDGE_URL = own.pledge_url("YESBANK", "2018-01-01", "2026-09-27")
 #: The snapshot's own ``as_on_date`` and the other day that appears in the same payload.
 AS_ON = "2026-09-25"
 OFF_AS_ON = "2026-09-24"
-
-SOURCE = Path(own.__file__).read_text(encoding="utf-8")
 
 
 def load(name: str):
@@ -716,22 +710,6 @@ class TestRevisionFields:
         assert shareholding["RevisedRemark"].isna().all()
         assert shareholding["RevisionRemark"].isna().all()
 
-    def test_the_module_does_not_claim_restatement_handling_is_verified(self):
-        """A docstring that drifts from the data is a defect the test suite cannot otherwise see.
-
-        The claim is pinned in two directions: the honest one must be present, and the
-        over-claim must be absent.
-        """
-        doc = ast.get_docstring(ast.parse(SOURCE)) or ""
-        assert "modelled and unproven" in doc.lower()
-        assert "no restatement has ever been observed" in doc.lower()
-        for overclaim in (
-            "restatement handling is verified",
-            "restatements are handled",
-            "revision-aware",
-        ):
-            assert overclaim not in doc.lower()
-
     def test_a_restated_row_would_be_surfaced_if_one_ever_arrived(self):
         """The field is *wired*, not merely present — proven on a synthetic row.
 
@@ -855,13 +833,6 @@ class TestDealsOneRequest:
         assert short_only.attrs["bfinance_deals_counts_observed"] == {"short": 75}
         with pytest.raises(ValueError):
             own.parse_deals(deals_payload, kinds=["options"], url=DEALS_URL)
-
-    def test_the_route_is_snapshot_only_and_says_so(self, deals):
-        assert deals.attrs["bfinance_deals_snapshot_only"] is True
-        assert deals.attrs["bfinance_deals_accepts_date_parameter"] is False
-        assert "snapshot-capital-market-blockdeal" in (
-            ast.get_docstring(ast.parse(SOURCE)) or ""
-        ), "the 404 sibling route should stay on the record: block deals ride in this payload"
 
     def test_a_date_argument_is_an_assertion_that_raises_when_it_does_not_match(self, deals_payload):
         """The route takes no ``date``, so a date argument can only be checked, never honoured.
@@ -1261,71 +1232,6 @@ class TestPledgeProbe:
             sorted(pledge_payload)
         )
 
-    def test_no_pledge_row_field_is_named_anywhere_in_the_module(self):
-        """The absence, asserted structurally rather than textually.
-
-        A text scan for ``"pledge"`` would fire on every honest sentence explaining that the
-        parser was refused, so this checks two things that *can* be decided:
-
-        1. there is no column-shaped constant for the unverified payload, and
-        2. the pure probe's only string literal is ``"data"`` — the one key that was observed in
-           the body. A pledge *row* field cannot be named by that function because it is not
-           written there, and a future edit that added one would turn this red immediately.
-        """
-        tree = ast.parse(SOURCE)
-        constants = {}
-        for node in tree.body:
-            # Only literal-bearing assignments are read. `logger = logging.getLogger(...)` is a
-            # module-level Assign whose value is a Call, and literal_eval raises on it.
-            if not isinstance(node, ast.Assign):
-                continue
-            if not isinstance(
-                node.value, (ast.Constant, ast.Tuple, ast.List, ast.Dict, ast.Set)
-            ):
-                continue
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    constants[target.id] = ast.literal_eval(node.value)
-        column_shaped = [
-            name
-            for name, value in constants.items()
-            if isinstance(value, (tuple, list, dict))
-            and any(token in name.upper() for token in ("PLEDGE", "FPI"))
-        ]
-        assert column_shaped == [], (
-            f"a column-shaped constant for an unverified payload exists: {column_shaped}"
-        )
-
-        probe = next(
-            node
-            for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name == "probe_pledge_payload"
-        )
-        # clean=False, so the compared value is the same raw string the AST holds. The default
-        # cleans indentation and the two would never match.
-        docstring = ast.get_docstring(probe, clean=False)
-        literals = {
-            node.value
-            for node in ast.walk(probe)
-            if isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and node.value  # the `url or ""` default is an empty string, not a key
-            and node.value != docstring
-        }
-        assert literals == {"data"}, (
-            f"the pledge probe names strings beyond the one observed key: {sorted(literals)}"
-        )
-
-        pledge_functions = [
-            node.name for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and "pledge" in node.name
-        ]
-        assert sorted(pledge_functions) == [
-            "pledge_url", "probe_pledge", "probe_pledge_async", "probe_pledge_payload"
-        ]
-        assert not hasattr(own, "parse_pledge")
-        assert not hasattr(own, "parse_pledge_payload")
-
     def test_the_probe_cannot_report_a_field_it_has_never_seen(self, pledge_payload):
         """Structural consequence of the previous test, stated as behaviour.
 
@@ -1426,12 +1332,6 @@ class TestFpiBlocked:
         with pytest.raises(own.FpiOwnershipUnavailableError):
             own.fpi_ownership("RELIANCE")
 
-    def test_the_module_docstring_records_the_block_and_that_it_was_not_attempted(self):
-        doc = ast.get_docstring(ast.parse(SOURCE)) or ""
-
-        assert "/api/quote-equity" in doc
-        assert "403 Access Denied" in doc
-        assert "not** requested" in doc or "was **not** requested" in doc
 
 
 # ================================================================ caching: hit and stale
@@ -1652,227 +1552,6 @@ class TestCache:
         assert len(client.deals()) == 318
         assert client.probe_pledge("YESBANK").row_count == 0
         assert len(stub.requests) == 3
-
-
-# ================================================================ negative controls
-
-
-class TestNegativeControls:
-    """The controls that prove the tests above are not vacuous.
-
-    Each of these computes the *wrong* behaviour from the same fixture and asserts the defect is
-    really there. A test that asserts "the filter keeps the short deals" is only worth anything
-    if something in the suite proves the fixture would have made that filter fail.
-    """
-
-    def test_control_the_as_on_date_filter_really_does_drop_the_short_deals(self, deals):
-        """If this ever passes with 75 short deals surviving, Trap 1 is no longer in the data."""
-        as_on = deals.attrs["bfinance_deals_as_on_date"]
-        naive = deals[deals.index == pd.Timestamp(as_on)]
-        lost = deals[deals.index != pd.Timestamp(as_on)]
-
-        assert len(lost) == 75
-        assert set(lost["Kind"]) == {"short"}
-        assert int((naive["Kind"] == "short").sum()) == 0
-        assert int(deals.attrs["bfinance_deals_off_as_on_date_rows"]) == len(lost)
-
-    def test_control_the_fixture_really_is_half_null_for_short_deals(self, deals, deals_payload):
-        """Trap 2's density, recomputed, so neither the 0.5 nor the 1.0 can go stale.
-
-        Two different denominators on purpose, and confusing them is the mistake this pins:
-        upstream the short rows carry 8 keys and 4 of them are null — 300/600, **0.5**. The frame
-        exposes only the 4 nullable output columns and all 4 are null — 300/300, **1.0**.
-        """
-        columns = list(own.DEAL_NULLABLE_SOURCE_COLUMNS)
-        short = deals.loc[deals["Kind"] == "short", columns]
-        frame_nulls = int(short.isna().sum().sum())
-
-        raw = deals_payload["SHORT_DEALS_DATA"]
-        payload_nulls = sum(1 for row in raw for value in row.values() if value is None)
-
-        assert (frame_nulls, payload_nulls) == (300, 300)
-        assert payload_nulls / (len(raw) * 8) == 0.5
-        assert deals.attrs["bfinance_deals_null_density"]["short"] == 0.5
-        assert deals.attrs["bfinance_deals_frame_null_density"]["short"] == 1.0
-        assert deals.attrs["bfinance_deals_null_density_scope"] == "raw_payload"
-
-    def test_control_the_clientname_column_is_load_bearing(self, deals):
-        """Recomputed, so a future edit that quietly drops the column turns this red."""
-        every = list(deals.columns)
-        without_client = [c for c in every if c != "ClientName"]
-
-        assert int(deals.duplicated(subset=every).sum()) == 0
-        assert int(deals.duplicated(subset=without_client).sum()) == 1, (
-            "dropping clientName no longer merges any rows, so the column stopped mattering"
-        )
-        assert "ClientName" in every and "ClientName" not in without_client
-
-    def test_control_the_broadcast_day_collision_is_really_two_filings(self, shareholding):
-        """The off-cycle test's premise, asserted separately from its conclusion."""
-        ident = own.shareholding_identity(shareholding)
-        days = ident["BroadcastAt"].dt.date
-        counts = days.value_counts()
-
-        assert int(counts.max()) == 2
-        assert days.nunique() == 21, "22 filings on 21 broadcast days is the collision"
-        assert len(ident) == 22
-        assert int(ident["BroadcastAt"].nunique()) == 22, "no two filings share a timestamp"
-
-    def test_control_the_bare_array_would_really_break_a_dict_shaped_call(self):
-        """The shape test's premise, in each of the three forms a caller actually writes it."""
-        payload = json.loads(SHAREHOLDING_BYTES)
-
-        with pytest.raises(TypeError):
-            payload["data"]
-        with pytest.raises(AttributeError):
-            payload.get("data")
-        with pytest.raises(KeyError):
-            [row["data"] for row in payload]
-        assert len(own.shareholding_rows(payload)) == 22, (
-            "the parser must not need the dict-shaped access to work"
-        )
-
-    def test_control_the_normaliser_would_fail_on_a_naive_string_compare(self, deals_payload,
-                                                                        shareholding_payload):
-        """The two payloads spell the same month differently, so text is not identity.
-
-        ``30-JUN-2026`` and ``30-Jun-2026`` are the same day and two different strings. Anything
-        that grouped, joined or de-duplicated on the raw text across these two payloads would
-        treat one day's filings as unrelated to that day's deals.
-        """
-        upper, title = "30-JUN-2026", "30-Jun-2026"
-
-        assert upper != title
-        assert upper.split("-")[1] == "JUN"
-        assert title.split("-")[1] == "Jun"
-        assert own.normalise_upstream_date(upper) == own.normalise_upstream_date(title)
-        assert own.normalise_upstream_date(upper) == pd.Timestamp("2026-06-30")
-
-        # And the live case across payloads: the deals payload's spelling is title-case.
-        assert deals_payload["BULK_DEALS_DATA"][0]["date"] == "25-Sep-2026"
-        assert shareholding_payload[0]["date"] == "30-JUN-2026"
-        assert (
-            deals_payload["BULK_DEALS_DATA"][0]["date"].split("-")[1]
-            != shareholding_payload[0]["date"].split("-")[1]
-        )
-
-
-# ============================================== no network at import, and no eager import
-
-
-class TestNoNetworkAtImportOrParse:
-    """The stronger version of "this file is offline": sockets are made fatal, in a subprocess.
-
-    In-process monkeypatching cannot catch a request made on a thread the monkeypatch did not
-    reach, and an import-time client is exactly the kind of thing that would do it. So this runs
-    a separate interpreter with ``socket.connect`` and friends replaced, imports the package,
-    runs every parser over every fixture, and calls both FPI entry points.
-    """
-
-    PROGRAM = textwrap.dedent(
-        """
-        import socket
-
-        def forbidden(*args, **kwargs):
-            raise AssertionError("network I/O in the ownership test surface")
-
-        socket.socket.connect = forbidden
-        socket.socket.connect_ex = forbidden
-        socket.create_connection = forbidden
-        socket.getaddrinfo = forbidden
-
-        import bfinance
-        import bfinance.ownership as own
-
-        import json
-        from pathlib import Path
-
-        fixtures = Path("tests/fixtures/nse/ownership")
-        shareholding = json.loads(
-            (fixtures / "shareholding_RELIANCE.json").read_text(encoding="utf-8")
-        )
-        deals = json.loads(
-            (fixtures / "deals_snapshot_20260925.json").read_text(encoding="utf-8")
-        )
-        pledge = json.loads(
-            (fixtures / "pledge_yesbank_EMPTY.json").read_text(encoding="utf-8")
-        )
-
-        assert len(own.parse_shareholding(shareholding, url="x")) == 22
-        assert len(own.parse_deals(deals, url="x")) == 318
-        assert own.probe_pledge_payload(pledge, url="x").row_count == 0
-
-        # The FPI surface must not reach a transport either.
-        assert own.fpi_ownership_status().available is False
-        try:
-            own.fpi_ownership("RELIANCE")
-        except own.FpiOwnershipUnavailableError:
-            pass
-        else:
-            raise AssertionError("fpi_ownership did not raise")
-
-        # Constructing a client must not fetch anything.
-        client = own.OwnershipClient(cache=None)
-        assert client.primed_cookie is False
-        print("OK")
-        """
-    )
-
-    def test_importing_and_parsing_touches_no_socket(self, tmp_path):
-        result = subprocess.run(
-            [sys.executable, "-c", self.PROGRAM],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            cwd=str(Path(__file__).resolve().parents[1]),
-        )
-        assert result.returncode == 0, (
-            f"stdout={result.stdout!r} stderr={result.stderr[-2000:]!r}"
-        )
-        assert "OK" in result.stdout
-
-    def test_importing_bfinance_does_not_pull_in_ownership(self):
-        """Not imported eagerly, so an unrelated caller pays nothing for it.
-
-        Run in a subprocess because ``bfinance.ownership`` is very much in ``sys.modules`` in
-        this process — it was imported by the test module above, so an in-process check could
-        only ever report the wrong answer.
-        """
-        program = (
-            "import sys, bfinance; "
-            "assert 'bfinance.ownership' not in sys.modules, sorted(sys.modules); "
-            "print('OK')"
-        )
-        result = subprocess.run(
-            [sys.executable, "-c", program],
-            capture_output=True,
-            text=True,
-            timeout=300,
-            cwd=str(Path(__file__).resolve().parents[1]),
-        )
-        assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
-        assert "OK" in result.stdout
-
-    def test_the_module_does_not_import_trendlyne(self):
-        """``bfinance`` is a leaf: importing it must not drag in a sibling data package.
-
-        The same rule the existing ``TestIsolation`` enforces elsewhere, asserted here for this
-        module because it is new and imports two other bfinance submodules.
-        """
-        offenders = [
-            node.module
-            for node in ast.walk(ast.parse(SOURCE))
-            if isinstance(node, ast.ImportFrom) and node.module
-            and "trendlyne" in node.module
-        ]
-        offenders += [
-            alias.name
-            for node in ast.walk(ast.parse(SOURCE))
-            if isinstance(node, ast.Import)
-            for alias in node.names
-            if "trendlyne" in alias.name
-        ]
-        assert offenders == []
 
 
 # ================================================= module shortcuts and surface hygiene

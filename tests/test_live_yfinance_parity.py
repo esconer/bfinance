@@ -5,7 +5,6 @@ Compares every method, property, schema, and parameter signature between yfinanc
 
 import pandas as pd
 import pytest
-import yfinance as yf
 import bfinance as bf
 
 
@@ -146,12 +145,10 @@ def test_sector_and_industry_parity():
     removal itself is pinned offline, with no network at all, in
     ``test_exhaustive_screener_and_yfinance.py``.
     """
-    import bfinance
-
     assert not hasattr(bf, "Sector")
     assert not hasattr(bf, "Industry")
     t = bf.Ticker("RELIANCE")
-    assert hasattr(t, "sector") and hasattr(t, "industry")
+    assert t.sector is not None or t.industry is not None
 
 
 @pytest.mark.live

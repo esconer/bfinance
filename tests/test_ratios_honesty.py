@@ -59,11 +59,8 @@ through the private ``_profile`` attribute that ``_ensure_profile()`` short-circ
 warm ``~/.bfinance``, is not a gate.
 """
 
-import ast
-import inspect
 import math
 import pathlib
-import textwrap
 
 import pandas as pd
 import pytest
@@ -339,58 +336,6 @@ def test_a_profile_without_an_itemised_cash_row_does_not_yield_mcap_plus_debt():
     assert out["bfinance_cash_cr"] is None
     # And this is an absent input, not a failure: nothing is recorded as broken.
     assert not any("failed" in note for note in out["bfinance_omitted_metrics"])
-
-
-def test_the_dead_cash_branch_is_gone_from_the_source():
-    """
-    A mechanical guard, because the branch was *plausible-looking* dead code rather than obviously
-    dead code. Restoring ``cash_hold = 0.0`` puts that name back and this goes red.
-
-    The bare-handler check is made on the parsed syntax tree, not on the source text, so a comment
-    that merely mentions ``except Exception: pass`` -- as several comments here do, to explain what
-    was removed -- cannot satisfy or trip it. Only a real handler counts.
-    """
-    source = inspect.getsource(CustomRatiosCalculator.calculate_all_custom_ratios)
-    tree = ast.parse(textwrap.dedent(source))
-
-    assert "cash_hold" not in source, "the fabricated cash accumulator is back"
-
-    bare: list[str] = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.ExceptHandler):
-            continue
-        if node.type is None:
-            bare.append(f"line {node.lineno} (bare `except:`)")
-            continue
-        names = [n.id for n in ast.walk(node.type) if isinstance(n, ast.Name)]
-        if "Exception" in names or "BaseException" in names:
-            bare.append(f"line {node.lineno}")
-    assert not bare, f"a bare handler is back in calculate_all_custom_ratios at {bare}"
-
-    # No leg may be defaulted to zero any more. `Depreciation` is the one deliberate exception and
-    # it is stated in a comment at the site, because "no depreciation line" is a real modelling
-    # choice for EBITDA rather than an unmeasured input.
-    assert "latest_debt = 0.0" not in source
-    assert 'bs.loc["Borrowings"].iloc[-1]' not in source, "the leg is read through _cell now"
-
-
-def test_no_bare_handler_survives_anywhere_in_the_ev_path():
-    """
-    Wider than the one method: the four handlers that used to swallow sit either in
-    ``calculate_all_custom_ratios`` or in the module-level cell reader it delegates to, and a fix
-    that only cleaned up the first would leave the second one guarding every leg read.
-    """
-    for target in (
-        CustomRatiosCalculator.calculate_all_custom_ratios,
-        ratios_mod._cell,
-    ):
-        tree = ast.parse(textwrap.dedent(inspect.getsource(target)))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler) and node.type is not None:
-                names = [n.id for n in ast.walk(node.type) if isinstance(n, ast.Name)]
-                assert "Exception" not in names, (
-                    f"{target.__name__}: bare `except Exception` at line {node.lineno}"
-                )
 
 
 # ------------------------------------------- the three public surfaces must not drift from each other

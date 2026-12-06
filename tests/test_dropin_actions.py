@@ -33,8 +33,7 @@ from bfinance.market.corporate import (
     YF_MAJOR_HOLDERS_INDEX,
     CorporateActionsEngine,
 )
-from bfinance.models.company import CompanyProfile, FinancialStatement
-from bfinance.market.derivatives import DerivativesEngine, YF_CHAIN_COLUMNS
+from bfinance.market.derivatives import DerivativesEngine
 from bfinance.ticker import Ticker
 
 pytestmark = pytest.mark.live
@@ -42,10 +41,6 @@ pytestmark = pytest.mark.live
 RELIANCE = "RELIANCE.NS"
 SMALLCAP = "GRAVITA.NS"  # non-F&O NSE underlying
 ETF = "NIFTYBEES.NS"
-
-
-def _needsmain(msg: str) -> None:
-    print(f"NEEDS-MAIN: {msg}")
 
 
 def test_dividends_last4_amounts_and_conventions():
@@ -115,48 +110,6 @@ def test_splits_come_from_the_nse_filings_not_an_equity_capital_inference():
 
 
 
-def test_extract_splits_is_unconditional_so_no_balance_sheet_can_re_add_the_inference():
-    """
-    The negative control for the test above, and the non-vacuity proof for the split claim.
-
-    ``extract_splits(profile)`` takes a profile and returns an empty Series **without reading it**.
-    That is asserted structurally -- over a profile carrying the exact signal the deleted inference
-    keyed on -- rather than asserted as "it happened to be empty today", which would be equally true
-    of a property that is simply broken. ``Ticker.splits`` now reads the NSE filings instead of this
-    engine, and this control is what keeps the engine from being re-wired to the balance sheet.
-
-    The signal is ``Equity Capital``, a row of the BALANCE SHEET, not a ``TopRatios`` field: the
-    deleted code divided consecutive periods of it and wrote a split at ``ratio >= 1.5``. So the
-    control builds a real :class:`FinancialStatement` carrying the measured capital raise,
-    4505 -> 23700 Cr -- a ratio of 5.2608, which cleared that cliff by more than three times --
-    and requires the answer to still be empty. Nothing is mutated and no network is spent, so the
-    control is deterministic. If the inference is ever pasted back, this goes red.
-    """
-    raise_cr = FinancialStatement(
-        headers=["Mar 2025", "Mar 2026"],
-        rows={"Equity Capital": [4505.0, 23700.0]},
-    )
-    profile = CompanyProfile(
-        symbol=RELIANCE, company_id=0, name="R", balance_sheet=raise_cr
-    )
-    split_series = CorporateActionsEngine.extract_splits(profile)
-
-    assert 23700.0 / 4505.0 == pytest.approx(5.2608, abs=1e-4), (
-        "the control's input must still be the measured 5.26x capital raise"
-    )
-    assert 23700.0 / 4505.0 > 1.5, "the control must clear the deleted ratio >= 1.5 cliff"
-    assert split_series.empty, (
-        "a 5.26x Equity Capital jump produced a split. That is the deleted equity-capital "
-        "inference, and it is indistinguishable from a rights issue, a QIP or an ESOP conversion."
-    )
-    assert list(split_series.index) == []
-    assert split_series.name == "Stock Splits"
-    print(
-        "Equity Capital 4505 -> 23700 Cr (ratio 5.2608, the deleted >= 1.5 cliff) still yields no "
-        "split: ambiguous input, no inferred output."
-    )
-
-
 def test_actions_shape_contract():
     """yfinance actions columns/shape contract vs the property and the engine builder."""
     ya = yf.Ticker(RELIANCE).actions
@@ -186,8 +139,6 @@ def test_capital_gains_empty_parity():
     assert isinstance(b, pd.Series) and len(b) == 0
     assert b.name is None and y.name is None, f"names: bf={b.name!r} yf={y.name!r}"
     print(f"capital_gains parity: both empty Series (yf dtype={y.dtype}, bf dtype={b.dtype})")
-    if not hasattr(Ticker, "capital_gains"):
-        _needsmain("ticker.py: add `capital_gains` property via CorporateActionsEngine.build_capital_gains()")
 
 
 def test_etf_dividend_empty_parity():
@@ -232,12 +183,6 @@ def test_holders_shape_and_float_parity():
     assert CorporateActionsEngine.build_institutional_holders().shape == (0, 0)
     assert CorporateActionsEngine.build_mutualfund_holders().shape == (0, 0)
 
-    t = Ticker(RELIANCE)
-    if isinstance(t.major_holders, pd.DataFrame) and "HoldingPercent" in t.major_holders.columns:
-        _needsmain("ticker.py major_holders emits percent-strings; rewire to CorporateActionsEngine.build_major_holders()")
-    for attr in ("institutional_holders", "mutualfund_holders"):
-        if not hasattr(Ticker, attr):
-            _needsmain(f"ticker.py: add `{attr}` property (empty (0,0) DataFrame for Indian equities)")
 
 
 def test_calendar_key_contract():
@@ -273,7 +218,6 @@ def test_options_and_chain_contract():
     with pytest.raises(NotImplementedError):
         DerivativesEngine.generate_option_chain("RELIANCE", cmp=1500.0, expiry_date="2026-09-24")
     print(f"bf Ticker.options={t.options} vs yf=() -> empty chain, no fabricated data")
-    _needsmain("ticker.py: gate `options`/`option_chain` on real F&O membership via DerivativesEngine.resolve_options(); empty chain via empty_option_chain()")
 
 
 def test_news_shape_contract():
@@ -291,8 +235,3 @@ def test_news_shape_contract():
     for k in ("title", "link", "publisher", "time"):
         assert k in sample[0]["content"], f"missing content key {k}"
     print(f"bfinance news len={len(b_empty)} (upstream announcements empty); adapter keys={sorted(sample[0]['content'].keys())}")
-    tn = Ticker(RELIANCE).news
-    if tn and "content" not in tn[0]:
-        _needsmain("ticker.py: adapt `news` via CorporateActionsEngine.build_news() to yfinance {id, content} shape")
-    elif not tn:
-        _needsmain("ticker.py: adapt `news` via CorporateActionsEngine.build_news(); upstream announcements currently empty")

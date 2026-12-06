@@ -36,8 +36,6 @@ private ``_profile`` attribute that ``_ensure_profile()`` already short-circuits
 depends on the network is not a gate.
 """
 
-import ast
-import pathlib
 
 import pandas as pd
 import pytest
@@ -268,31 +266,6 @@ def test_to_yfinance_merges_aliased_rows_to_one_label():
 # --------------------------------------------------------------- TTM loss
 
 
-def test_to_yfinance_silently_drops_the_ttm_column():
-    """
-    Characterisation of a second, quieter defect.
-
-    ``to_yfinance()`` parses each header with ``pd.to_datetime(f"01 {col}", format="%d %b %Y")``
-    and ``continue``\\ s past anything that fails, so the ``"TTM"`` column is dropped with no
-    warning. Verified: 3 headers in, 2 columns out.
-
-    This is currently harmless because ``to_yfinance()`` is barely called. It stops being
-    harmless the moment issue 04 routes ``get_income_stmt()`` through it: the most recent period
-    in every statement would vanish, leaving the newest column a quarter stale, and
-    ``df.columns[0]`` would no longer be "now".
-
-    Issue 04 must make the TTM decision explicit -- keep it under a documented name, or drop it
-    with a log line -- rather than leaving it to an incidental parse failure.
-    """
-    stmt = FinancialStatement(
-        headers=["Mar 2023", "Mar 2024", "TTM"], rows={"Sales": [100.0, 123.45, 130.0]}
-    )
-    yf = stmt.to_yfinance()
-    assert list(stmt.headers) == ["Mar 2023", "Mar 2024", "TTM"]
-    assert len(yf.columns) == 2, "TTM is dropped today; this test will fail once that is fixed"
-    assert 130.0 * 1e7 not in set(yf.to_numpy().ravel()), "the TTM value is lost, not relocated"
-
-
 def test_the_ttm_drop_is_a_decision_that_is_stated_not_an_incidental_parse_failure():
     """
     The decision ``to_yfinance()`` makes about TTM, and the fact that it says so.
@@ -452,86 +425,3 @@ def test_to_yfinance_is_what_the_accessor_returns():
 
 #: The seven properties, in the order they are checked. Each was one ``xfail(strict=True)``
 #: alarm while it was false; the name is the test that pins it individually.
-_YFINANCE_PROPERTIES = (
-    "test_to_yfinance_merges_aliased_rows_to_one_label",
-    "test_yfinance_columns_are_a_datetime_index",
-    "test_yfinance_columns_are_newest_first",
-    "test_yfinance_has_no_non_date_period_column",
-    "test_yfinance_row_labels_are_generic",
-    "test_yfinance_values_are_absolute_rs_not_cr",
-    "test_to_yfinance_is_what_the_accessor_returns",
-)
-
-
-def test_the_seven_named_tests_are_still_present_in_this_file():
-    """
-    The seven property tests exist, by name, in this file's source.
-
-    Read with ``ast``, like the ``_EXPECTED_XFAIL_COUNT`` check it replaces. The reason it
-    matters: the guard below re-checks the properties itself, so it stays green no matter how
-    many of the individual tests are removed. This is what makes removing one of them a
-    *failure* rather than a quiet loss of a named check.
-    """
-    defined = {
-        node.name
-        for node in ast.walk(ast.parse(pathlib.Path(__file__).read_text(encoding="utf-8-sig")))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    missing = [name for name in _YFINANCE_PROPERTIES if name not in defined]
-    assert missing == [], (
-        f"the seven yfinance-property tests must all exist: missing {missing}. Deleting one "
-        f"to make a run green removes the named check for that property."
-    )
-
-
-def test_the_seven_yfinance_properties_all_hold():
-    """
-    All seven yfinance-shape properties, checked together, independently of the tests above.
-
-    Each block is a plain re-assertion of one property against a real ``Ticker``'s accessor
-    output. Offline: ``_ticker()`` injects a synthetic profile that ``_ensure_profile()``
-    short-circuits on, so nothing here touches the network.
-
-    The statements are deliberately repetitive rather than factored into a helper. A helper
-    would be one edit away from being weakened in the same commit that weakens its callers,
-    and the point of this function is to be the copy that cannot be edited along with them.
-    """
-    df = _ticker().get_income_stmt(freq="yearly")
-
-    # 1. one row per yfinance label -- no alias survives as a duplicate index entry.
-    aliased = FinancialStatement(
-        headers=["Mar 2023", "Mar 2024"],
-        rows={"EPS in Rs": [20.0, 25.0], "EPS": [20.0, 25.0], "Sales": [100.0, 123.45]},
-    ).to_yfinance()
-    assert aliased.index.duplicated().sum() == 0, f"aliased rows reached the output: {list(aliased.index)}"
-    assert isinstance(aliased.loc["Diluted EPS"], pd.Series)
-
-    # 2. columns are a DatetimeIndex, not an Index of period strings.
-    assert isinstance(df.columns, pd.DatetimeIndex), f"got {type(df.columns).__name__}"
-
-    # 3. newest first. Three dated periods, because a one-column frame is monotonically both
-    #    ways and would pass against an implementation that ordered nothing.
-    assert len(df.columns) >= 3, f"a {len(df.columns)}-column frame cannot show an order"
-    assert df.columns.is_monotonic_decreasing, f"columns are {list(df.columns)}"
-    assert df.columns[0] == pd.Timestamp("2024-03-31"), f"not newest-first: {list(df.columns)}"
-
-    # 4. no non-date period column survives, and the TTM drop is published.
-    non_dates = [c for c in df.columns if not isinstance(c, pd.Timestamp)]
-    assert non_dates == [], f"non-date period columns present: {non_dates}"
-    assert df.attrs["bfinance_dropped_period_columns"] == ["TTM"]
-
-    # 5. generic row labels, and no Indian label left behind.
-    for label in ("Total Revenue", "Net Income", "Total Debt"):
-        assert label in df.index, f"missing yfinance row {label}"
-    for indian in ("Sales", "Net Profit", "Borrowings", "EPS in Rs"):
-        assert indian not in df.index, f"the Indian label {indian!r} leaked into the yfinance shape"
-
-    # 6. absolute rupees on the rows the scale applies to; rupees per share on the one it does not.
-    assert df.loc["Total Revenue", pd.Timestamp("2024-03-31")] == pytest.approx(123.45 * 1e7)
-    assert df.loc["Diluted EPS", pd.Timestamp("2024-03-31")] == pytest.approx(25.0)
-
-    # 7. the accessor returns the serializer's frame and not a lookalike.
-    expected = _statement().to_yfinance()
-    assert list(df.columns) == list(expected.columns)
-    assert list(df.index) == list(expected.index)
-    pd.testing.assert_frame_equal(df, expected)

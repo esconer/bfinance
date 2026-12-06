@@ -3431,11 +3431,11 @@ class TrendlyneClient:
         #: the claim.
         self._request_count: int = 0
         self._pool: LoopClientPool | None = None
-        self._pool_config: tuple[float, str | None, httpx.AsyncBaseTransport | None] | None = None
+        self._pool_config: tuple[float, str | None, httpx.AsyncBaseTransport | None, HostCircuitBreaker | None] | None = None
         self.circuit_breaker = circuit_breaker
 
     def _get_pool(self) -> LoopClientPool:
-        config = (self.timeout, self.proxy, self.transport)
+        config = (self.timeout, self.proxy, self.transport, self.circuit_breaker)
         if self._pool is None or self._pool_config != config:
             self._pool = LoopClientPool(
                 timeout=self.timeout,

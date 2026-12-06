@@ -1,4 +1,4 @@
-﻿"""
+"""
 SmartOptions option-chain tests — fully offline, driven by the recorded capture.
 
 The fixture is ``tests/fixtures/trendlyne/option_chain_tcs.json``: a real recording of
@@ -691,6 +691,12 @@ class TestAnEmptyChainIsAnAnswer:
 
 
 class TestFailureModes:
+    @pytest.fixture(autouse=True)
+    def _no_backoff_sleep(self, monkeypatch):
+        async def _noop(*args, **kwargs):
+            return None
+        monkeypatch.setattr(tso.asyncio, "sleep", _noop)
+
     def test_a_failed_envelope_is_typed_and_not_an_empty_frame(self):
         """This vendor family answers **200** for a failed request. A client that checks only the
         HTTP status hands back a body with no chain in it and the caller reads a quiet market."""

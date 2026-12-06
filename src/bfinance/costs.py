@@ -130,6 +130,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+import numbers
 import os
 import random
 import re
@@ -1673,6 +1675,73 @@ def quote(
     )
 
 
+def quote_leg(
+    shape: Union[str, TransactionShape],
+    *,
+    trade_date: Union[str, date, datetime],
+    amount: float,
+    premium: float | None = None,
+    brokerage_pct: float = 0.0,
+    schedule: CostSchedule | None = None,
+) -> Leg:
+    """Price a single Indian statutory transaction leg on ``trade_date``."""
+    resolved = validate_shape(shape)
+    day = _coerce_date(trade_date)
+
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, numbers.Real)
+        or not math.isfinite(float(amount))
+        or float(amount) <= 0.0
+    ):
+        raise ValueError(f"amount must be a positive finite number, got {amount!r}")
+    amount_f = float(amount)
+
+    if resolved.exchange_base == BASE_PREMIUM:
+        if premium is None:
+            raise ValueError(
+                f"shape={resolved.key!r} is charged the equity-options exchange fee on "
+                f"premium, not on traded value, so `premium` is required."
+            )
+        if (
+            isinstance(premium, bool)
+            or not isinstance(premium, numbers.Real)
+            or not math.isfinite(float(premium))
+            or float(premium) <= 0.0
+        ):
+            raise ValueError(f"premium must be a positive finite number, got {premium!r}")
+        exchange_base = float(premium)
+    else:
+        exchange_base = amount_f
+
+    if (
+        isinstance(brokerage_pct, bool)
+        or not isinstance(brokerage_pct, numbers.Real)
+        or not math.isfinite(float(brokerage_pct))
+        or not (0.0 <= float(brokerage_pct) < 1.0)
+    ):
+        raise ValueError(
+            f"brokerage_pct={brokerage_pct!r} is not a per-side percentage of consideration."
+        )
+
+    active = schedule if schedule is not None else bundled_schedule()
+    side = "buy" if resolved.key in (DELIVERY_BUY, INTRADAY_BUY, OPTION_EXERCISED) else "sell"
+    stamp_pct = (
+        STAMP_DUTY_INTRADAY_PCT if resolved.key == INTRADAY_BUY else active.stamp_duty_pct
+    )
+    return _leg(
+        active,
+        day,
+        side,
+        resolved,
+        amount_f,
+        exchange_base,
+        float(brokerage_pct),
+        stamp_pct,
+        resolved.stamp_duty_applies,
+    )
+
+
 def _coerce_date(value: Union[str, date, datetime]) -> date:
     if isinstance(value, datetime):
         return value.date()
@@ -1905,6 +1974,35 @@ class CostsClient:
         """Sync variant of :meth:`schedule_async`."""
         return run_async(self.schedule_async(force_refresh=force_refresh))
 
+    def quote_leg(
+        self,
+        shape: Union[str, TransactionShape],
+        *,
+        trade_date: Union[str, date, datetime],
+        amount: float,
+        premium: float | None = None,
+        brokerage_pct: float = 0.0,
+        schedule: CostSchedule | None = None,
+    ) -> Leg:
+        """Price a single leg using ``schedule``, this client's fetched schedule, or bundled fixtures."""
+        if schedule is not None:
+            active = schedule
+        elif self.transport is not None or (
+            self._cached("NSE/FATAX/73524") is not None
+            and self._cached("NSE/FA/73061") is not None
+        ):
+            active = self.schedule()
+        else:
+            active = bundled_schedule()
+        return quote_leg(
+            shape,
+            trade_date=trade_date,
+            amount=amount,
+            premium=premium,
+            brokerage_pct=brokerage_pct,
+            schedule=active,
+        )
+
 
 def extract_pdf_text(payload: bytes) -> str:
     """Reduce a PDF's bytes to text.
@@ -1980,6 +2078,6 @@ __all__ = [
     "LineItem", "Leg", "CostQuote", "CostsClient",
     "CIRCULAR_URLS", "CIRCULAR_ORIGINALS",
     "parse_upstream_date", "parse_stt_circular", "parse_exchange_charge_circular",
-    "schedule_from_circulars", "bundled_schedule", "quote", "validate_shape",
+    "schedule_from_circulars", "bundled_schedule", "quote", "quote_leg", "validate_shape",
     "extract_pdf_text", "taxable_base_requires_turnover_value",
 ]

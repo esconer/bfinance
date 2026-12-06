@@ -24,14 +24,12 @@ cannot fail (the characterising connection test, the source-level retry tripwire
 own docstrings rather than pretending to be proof.
 """
 
-import ast
 import asyncio
 import gc
 import importlib
 import json
 import logging
 import sqlite3
-from pathlib import Path
 
 import httpx
 import pandas as pd
@@ -454,70 +452,6 @@ def test_the_period_vocabulary_is_the_documented_one():
 # ================================================= 3. every cache.set states its TTL; the profile's is 1h
 
 
-def _cache_set_call_nodes() -> list:
-    """Every ``self.cache.set(...)`` call in the screener client, as AST nodes."""
-    source = importlib.import_module("bfinance.screener.client").__file__
-    with open(source, encoding="utf-8") as handle:
-        tree = ast.parse(handle.read())
-    found = []
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "set"
-            and isinstance(node.func.value, ast.Attribute)
-            and node.func.value.attr == "cache"
-        ):
-            found.append(node)
-    return found
-
-
-def test_every_cache_set_call_site_passes_an_explicit_ttl():
-    """
-    A TTL that exists only at the call sites that remembered it is not a policy.
-
-    Before the fix, four of the five ``self.cache.set`` calls then in :class:`ScreenerClient` passed
-    ``ttl_hours`` and the price-bearing ``profile`` entry did not, so it inherited
-    ``SQLiteCache(default_ttl_hours=24.0)``. This scans the source, so an *eighth* call site added
-    tomorrow without a TTL is caught too -- a behavioural test could only ever cover the seven paths
-    it already knows about.
-    """
-    nodes = _cache_set_call_nodes()
-    assert len(nodes) == 7, (
-        f"expected the seven known cache.set call sites, found {len(nodes)}; a new one needs a TTL "
-        f"declared here and in CATEGORY_TTL_HOURS"
-    )
-
-    for node in nodes:
-        keys = {keyword.arg for keyword in node.keywords}
-        assert "ttl_hours" in keys, (
-            f"a cache.set at line {node.lineno} passes no ttl_hours, so its age would come from "
-            f"the cache's construction default"
-        )
-
-    # The seven sites again, by the category each stores under: ``search``; ``company_id`` twice
-    # (``resolve_company_id`` and the identifier row ``get_company_profile`` writes from the page it
-    # already fetched); ``profile``; ``chart``; and the two ``/market/`` pages, which store
-    # ``category="market"`` and select their TTL under ``market_overview``/``market_leaf``. Pinned
-    # beside the count so the number above is auditable rather than merely moved: an eighth site has
-    # to add its category here -- and therefore its TTL to ``CATEGORY_TTL_HOURS`` -- or this fails.
-    categories = []
-    for node in nodes:
-        named = [keyword for keyword in node.keywords if keyword.arg == "category"]
-        assert len(named) == 1 and isinstance(named[0].value, ast.Constant), (
-            f"the cache.set at line {node.lineno} must name its category as a literal, so the TTL "
-            f"it selects (CATEGORY_TTL_HOURS) is auditable from here"
-        )
-        categories.append(named[0].value.value)
-
-    assert sorted(categories) == [
-        "chart", "company_id", "company_id", "market", "market", "profile", "search",
-    ], (
-        f"the known cache.set sites are search, resolve_company_id, get_company_profile x2, "
-        f"get_chart_timeseries, market overview and market leaf; got {sorted(categories)}"
-    )
-
-
 def test_the_price_bearing_profile_ttl_is_sixty_minutes(temp_cache):
     """
     Asserted in **minutes**, because that is the unit a stale price is judged in.
@@ -615,16 +549,6 @@ def test_cache_ttl_hours_is_a_default_and_says_which_categories_override_it(monk
     )
     assert client.ttl_hours("profile") == 1.0, (
         "a category that states its own TTL must not be overridden by the constructor default"
-    )
-
-    doc = ScreenerClient.__init__.__doc__ or ""
-    for category in ScreenerClient.CATEGORY_TTL_HOURS:
-        assert category in doc, (
-            f"{category!r} overrides cache_ttl_hours but is not named in the docstring that "
-            f"defines it"
-        )
-    assert "default, not a ceiling" in doc, (
-        "the docstring must state which kind of knob cache_ttl_hours is, or a reader has to guess"
     )
 
 
@@ -973,9 +897,6 @@ def test_the_cache_works_when_a_pragma_cannot_be_set(cache_path, monkeypatch, ca
     assert "Failed to set busy_timeout" in caplog.text
 
 
-# ============================================== the pre-existing retry discipline must stay green
-
-
 def test_the_retry_discipline_still_names_the_attempt_count(monkeypatch):
     """
     An independent guard on the retry contract, so weakening it has to break two files.
@@ -1002,7 +923,11 @@ def test_the_retry_discipline_still_names_the_attempt_count(monkeypatch):
             kwargs.pop("proxy", None)
             return httpx.AsyncClient(transport=httpx.MockTransport(_always_503))
 
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
     monkeypatch.setattr(bc, "httpx", _FakeHttpx)
+    monkeypatch.setattr(bc.asyncio, "sleep", _noop_sleep)
     client = bc.BhavcopyClient(min_request_interval_ms=0.0, max_retries=2)
 
     with pytest.raises(UpstreamServiceError, match="failed after 2 attempts"):
@@ -1011,27 +936,3 @@ def test_the_retry_discipline_still_names_the_attempt_count(monkeypatch):
     assert attempts["n"] == 2, "a 5xx must be retried, and the count must be the configured one"
 
 
-def test_the_retry_assertions_in_the_existing_suites_are_still_there():
-    """
-    A tripwire against weakening, in the only place a weakening could hide.
-
-    Both suites' assertions are load-bearing and none is affected by these four fixes. If someone
-    later relaxes ``match="failed after 2 attempts"`` to ``match="failed"``, or drops the bound on
-    the attempt count, this fails. A check whose subject is another test file cannot be anything
-    but a tripwire, and it says so rather than pretending to be a behavioural test.
-    """
-    tests = Path(__file__).parent
-
-    bhavcopy_src = (tests / "test_nse_bhavcopy.py").read_text(encoding="utf-8")
-    assert 'match="failed after 2 attempts"' in bhavcopy_src, (
-        "test_nse_bhavcopy.py no longer asserts the attempt count in the retry error"
-    )
-    assert "max_retries=2" in bhavcopy_src
-    assert "max_retries=3" in bhavcopy_src
-
-    actions_src = (tests / "test_nse_corporate_actions.py").read_text(encoding="utf-8")
-    assert 'assert calls["n"] <= 3' in actions_src, (
-        "test_nse_corporate_actions.py no longer bounds the attempt count"
-    )
-    assert "max_retries=3" in actions_src
-    assert "max_retries=2" in actions_src

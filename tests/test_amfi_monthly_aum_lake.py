@@ -276,3 +276,31 @@ def test_top_level_and_lake_package_exports(tmp_path: Path) -> None:
     finally:
         lake_pkg.reset_default_lake()
         bfinance.reset_config()
+
+
+def test_p0_1_fetch_live_amfi_uses_first_col_safely() -> None:
+    """P0-1: _fetch_live_amfi_monthly_aum extracts ExcelUrl via _first_col when present."""
+    idx_df = pd.DataFrame(
+        [
+            {"Month": "2026-01", "HasWorkbook": False, "ExcelUrl": None},
+            {"Month": "2026-02", "HasWorkbook": True, "ExcelUrl": "https://example.invalid/aum.xlsx"},
+        ]
+    )
+    parsed_df = pd.DataFrame([{"Month": "2026-02", "Category": "Equity", "AUM_Cr": 12345.0}])
+
+    fake_mf_client = MagicMock()
+    fake_mf_client.monthly_index.return_value = idx_df
+    fake_mf_client.transport.return_value = MagicMock(ok=True, content=b"fake-xlsx")
+
+    fake_flows = MagicMock()
+    fake_flows.MutualFundClient.return_value = fake_mf_client
+    fake_flows.parse_amfi_monthly_workbook.return_value = parsed_df
+
+    with LakeClient(lake_dir=None, lake_url=None) as client:
+        with patch.dict("sys.modules", {"bfinance.flows": fake_flows}):
+            with patch("bfinance.flows", fake_flows, create=True):
+                res = client._fetch_live_amfi_monthly_aum()
+
+    assert not res.empty
+    assert float(res.iloc[0]["AUM_Cr"]) == 12345.0
+    fake_mf_client.transport.assert_called_once_with("https://example.invalid/aum.xlsx")

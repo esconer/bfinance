@@ -4,13 +4,15 @@ on:
   push:
     branches:
       - main
+      - v3
   pull_request:
     branches:
       - main
+      - v3
 
 jobs:
   # ---------------------------------------------------------------------------
-  # REQUIRED job: the deterministic, network-free suite.
+  # REQUIRED job: the deterministic, network-free suite + ruff lint check.
   # `-m "not live"` is what makes it deterministic -- it selects every test that
   # carries no `@pytest.mark.live`, i.e. every test that must pass without
   # screener.in, yfinance or Yahoo Finance being reachable.
@@ -38,6 +40,17 @@ jobs:
 
       - name: Install Dependencies
         run: uv sync --extra dev
+
+      - name: Lint Key Modules (ruff)
+        run: >
+          uv run ruff check
+          src/bfinance/lake/client.py
+          src/bfinance/analytics/options.py
+          src/bfinance/analytics/__init__.py
+          src/bfinance/models/options.py
+          src/bfinance/screener/query.py
+          src/bfinance/screener/__init__.py
+          tests/test_swarm_w9_parity_ci.py
 
       - name: Run Offline Test Suite (-m "not live")
         run: uv run pytest -m "not live"

@@ -25,7 +25,7 @@ import pytest
 
 from bfinance.market.quotes import QuoteEngine
 from bfinance.models.company import CompanyProfile, TopRatios
-from bfinance.screens import screens
+from bfinance.screens import Screen, screens
 
 
 def _fake(info):
@@ -300,3 +300,39 @@ def test_live_smoke_shape():
     for rec in records:
         for k in expected:
             assert k in rec
+
+
+def test_p1_2_screen_live_path_sorts_all_matches_before_max_stocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P1-2: Live Screen.run evaluates all matches and sorts by MarketCap_Cr desc before head(max_stocks)."""
+    caps = {
+        "SMALL1": 100.0,
+        "SMALL2": 200.0,
+        "MEGA1": 50000.0,
+        "MEGA2": 30000.0,
+    }
+
+    class _FakeTicker:
+        def __init__(self, symbol: str) -> None:
+            self.symbol = symbol
+            self.info = {
+                "shortName": symbol,
+                "currentPrice": 100.0,
+                "marketCapInCr": caps[symbol],
+                "trailingPE": 15.0,
+                "returnOnCapitalEmployed": 20.0,
+                "returnOnEquity": 0.20,
+                "dividendYield": 1.0,
+                "bookValue": 50.0,
+            }
+
+    import sys
+
+    monkeypatch.setattr(sys.modules["bfinance.screens"], "Ticker", _FakeTicker)
+
+    screen = Screen(name="AllMatch", description="Matches all synthetic stocks", filter_fn=lambda t: True)
+    df = screen.run(universe=["SMALL1", "SMALL2", "MEGA1", "MEGA2"], max_stocks=2)
+
+    assert list(df["Symbol"]) == ["MEGA1", "MEGA2"]
+    assert list(df["MarketCap_Cr"]) == [50000.0, 30000.0]

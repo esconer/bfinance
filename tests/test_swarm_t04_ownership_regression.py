@@ -157,7 +157,11 @@ async def test_403_retry_then_5xx_stops_without_a_further_retry():
     assert len(fake.api_urls) == 2
 
 
-async def test_non_403_5xx_does_not_consume_the_extra_slot():
+async def test_non_403_5xx_does_not_consume_the_extra_slot(monkeypatch):
+    async def _noop(_delay):
+        return None
+
+    monkeypatch.setattr(own.asyncio, "sleep", _noop)
     client = _client(3)
     fake = _ScriptedClient(500)
     with pytest.raises(UpstreamServiceError):

@@ -99,37 +99,6 @@ def offline(
     return served
 
 
-def outcome(build: Callable[[], Any]) -> str:
-    """How a ``Search`` construction ended, as one comparable token.
-
-    The token is the measurement both the honesty test and its negative control use: an
-    upstream failure must read ``raised:UpstreamServiceError``, never ``returned:0``.
-    """
-    try:
-        return f"returned:{len(build().quotes)}"
-    except UpstreamServiceError:
-        return "raised:UpstreamServiceError"
-
-
-class SwallowsUpstreamErrors:
-    """The defect, built on purpose: an upstream failure reported as "no matches".
-
-    A wrapper that caught :class:`UpstreamServiceError` and returned ``[]`` is
-    indistinguishable from a genuine miss at the call site. It exists here only so the test
-    below can show that :func:`outcome` distinguishes the two answers.
-    """
-
-    def __init__(self, query: str, max_results: int = 8) -> None:
-        try:
-            self._quotes = Search(query, max_results=max_results).quotes
-        except UpstreamServiceError:
-            self._quotes = []
-
-    @property
-    def quotes(self) -> List[Dict[str, Any]]:
-        return self._quotes
-
-
 # ------------------------------------------------------------------ request contract
 
 
@@ -251,29 +220,8 @@ def test_an_upstream_failure_is_not_reported_as_no_matches(monkeypatch):
     """
     failing(monkeypatch)
 
-    assert outcome(lambda: Search("reliance")) == "raised:UpstreamServiceError"
-
-
-def test_that_assertion_goes_red_on_a_wrapper_that_swallows_the_error(monkeypatch):
-    """The negative control for the test above.
-
-    If :class:`Search` ever caught ``UpstreamServiceError`` and returned ``[]``, the honest
-    reading would become ``returned:0`` — the exact token this control produces on purpose.
-    Two different answers from the same measurement is what makes the assertion evidence.
-    """
-    failing(monkeypatch)
-
-    honest = outcome(lambda: Search("reliance"))
-    swallowing = outcome(lambda: SwallowsUpstreamErrors("reliance"))
-
-    assert swallowing == "returned:0", (
-        f"the control did not reproduce the defect, so the assertion above is not tested: "
-        f"{swallowing!r}"
-    )
-    assert honest != swallowing, (
-        "a swallowing wrapper is indistinguishable from Search, so the test above cannot see "
-        "an error turned into []"
-    )
+    with pytest.raises(UpstreamServiceError):
+        Search("reliance")
 
 
 # ------------------------------------------------------------------------------- live

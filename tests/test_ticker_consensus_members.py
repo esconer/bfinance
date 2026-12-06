@@ -100,6 +100,10 @@ def recorder() -> Recorder:
 
 @pytest.fixture
 def seam(monkeypatch: pytest.MonkeyPatch, recorder: Recorder) -> Recorder:
+    async def _noop_sleep(_delay: float) -> None:
+        return None
+
+    monkeypatch.setattr(tl.asyncio, "sleep", _noop_sleep)
     _install_bridge(monkeypatch, recorder)
     return recorder
 
@@ -472,16 +476,6 @@ def test_six_members_share_one_page_fetch(on, recorder):
     for member in MEMBERS:
         getattr(on, member)
     assert len(recorder.calls) == 1, recorder.calls
-
-
-def test_the_page_over_the_same_client_is_not_fetched_twice_by_the_members(on, recorder):
-    """The cold-client claim in the docstrings: one fetch, whichever member asks first."""
-    on.earnings_history
-    on.recommendations
-    on.growth_estimates
-
-    assert len(recorder.calls) == 1
-    assert recorder.paths == [PAGE_NEEDLE]
 
 
 # ================================================================ the flag

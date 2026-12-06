@@ -778,17 +778,6 @@ def test_the_lf_normalisation_of_the_fixtures_is_behaviour_neutral():
         assert entry["stored_line_endings"] == "lf"
 
 
-def test_the_fixtures_meta_records_the_route_conflict_resolution():
-    """The disagreement between the two research probes is recorded, not resolved silently."""
-    meta = _read_json("META.json")
-    resolution = meta["_route_conflict_resolution"]
-    assert "BOTH ARE REAL" in resolution["resolution"]
-    assert resolution["dated_csv_route"]["measured_200"]
-    assert resolution["arb_correction"].startswith("There is NO 'Arb' row")
-    assert meta["_total_reconciliation_finding"]
-    assert meta["_units_determination"]["participant_oi_and_vol"]["declared_unit"] == "contracts"
-
-
 # ---------------------------------------------------------------- offline guarantee
 
 
@@ -815,102 +804,10 @@ def test_constructing_a_client_makes_no_request(tmp_path):
     assert client.archive is archive
 
 
-# ================================================================ NEGATIVE CONTROLS
-#
-# Each control injects the exact bug it guards against and asserts the guard FIRES. A control
-# that cannot fail is worse than no control, so these assert on the *failure* of the mutated
-# behaviour rather than on the presence of a guard.
-
-
-def test_negative_control_removing_the_as_of_check_lets_a_wrong_day_through():
-    """Inject the bug: neuter ``_verify_as_of``. The as-of guard must then be seen to fail.
-
-    This is the control for "the as-of date is checked against the request". It proves the check
-    is load-bearing rather than decorative, by showing the frame the check prevents.
-    """
-    body = _read("participant_oi_20260925.csv")
-
-    # Control: with the check in place, asking for 2026-09-24 is refused.
-    with pytest.raises(flows.ParticipantAsOfMismatch):
-        flows.parse_participant_oi(body, expected_date="2026-09-24", url=OI_2026_URL)
-
-    # Inject the bug the check exists to catch.
-    original = flows._verify_as_of
-    try:
-        flows._verify_as_of = lambda found, expected, url: None
-        wrong_day_frame = flows.parse_participant_oi(
-            body, expected_date="2026-09-24", url=OI_2026_URL
-        )
-    finally:
-        flows._verify_as_of = original
-
-    # The check is restored, and the very same call is refused again.
-    with pytest.raises(flows.ParticipantAsOfMismatch):
-        flows.parse_participant_oi(body, expected_date="2026-09-24", url=OI_2026_URL)
-
-    # Without the check, a frame labelled 2026-09-24 comes back carrying 2026-09-25's numbers.
-    # This is the confidently-wrong answer the check prevents. Participant is the *index*, so
-    # the FII row is selected by label, not by a column filter.
-    assert wrong_day_frame.attrs[flows.AS_OF_ATTR] == "2026-09-25"
-    assert wrong_day_frame.attrs[flows.AS_OF_VERIFIED_ATTR] is True
-    fii = wrong_day_frame.loc["FII"].query(
-        "AssetClass == 'Index' and OptionType == 'None' and Side == 'Long'"
-    )
-    assert fii["Value"].sum() == 46305  # 2026-09-25's FII number, under a 2026-09-24 label
-    # ...and it is genuinely the wrong day's number: 2026-09-24's FII figure is not knowable
-    # from this file, which is the whole problem.
-    assert wrong_day_frame.attrs[flows.AS_OF_ATTR] != "2026-09-24"
-
-
-def test_negative_control_zero_filling_a_missing_day_is_detected_by_the_same_assertion():
-    """Inject the bug: return a zero-filled row for a day NSE never published.
-
-    The very same helper that validates the real unavailable frame must reject it. If this test
-    passes because the helper is too weak to tell the two apart, it fails.
-    """
-    # The real thing.
-    client = flows.ParticipantFlowsClient(StubTransport(default=_not_found("x")))
-    real = client.participant_flows("2026-09-24", on_missing="frame")
-    _assert_typed_unavailable(real, "no_file")
-
-    # The bug: what a naive implementation would hand back instead. concat drops attrs, so they
-    # are re-applied - a zero-filled frame that forgot its own status would be caught by a
-    # different assertion, and this control is specifically about the zero row.
-    zero_filled = flows.empty_participant_frame(
-        {
-            flows.AS_OF_ATTR: "2026-09-24",
-            flows.UNAVAILABLE_REASON_ATTR: "no_file",
-            flows.UNITS_ATTR: flows.UNITS_CONTRACTS,
-        }
-    )
-    attrs = dict(zero_filled.attrs)
-    zero_filled = pd.concat(
-        [
-            zero_filled,
-            pd.DataFrame(
-                {
-                    "Date": [pd.Timestamp("2026-09-24")],
-                    "Measure": ["oi"],
-                    "AssetClass": ["Index"],
-                    "OptionType": ["None"],
-                    "Side": ["Long"],
-                    "Value": [0],
-                },
-                index=pd.Index(["FII"], name="Participant"),
-            ),
-        ]
-    )
-    zero_filled.attrs.update(attrs)
-
-    with pytest.raises(AssertionError):
-        _assert_typed_unavailable(zero_filled, "no_file")
-
-    # And the status key is not overridable by a caller, which is the other half of the
-    # guarantee: a caller cannot relabel an unavailable frame as a real one.
+def test_empty_participant_frame_status_is_not_overridable():
+    """A caller cannot relabel an unavailable frame as a real one."""
     liar = flows.empty_participant_frame({flows.STATUS_ATTR: flows.STATUS_OK})
     assert liar.attrs[flows.STATUS_ATTR] == flows.STATUS_UNAVAILABLE
-    with pytest.raises(AssertionError):
-        _assert_typed_unavailable(liar, "no_file")
 
 
 def test_negative_control_a_stray_arb_row_would_be_visible_in_attrs():

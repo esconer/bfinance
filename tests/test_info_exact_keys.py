@@ -275,3 +275,46 @@ def test_a_trailing_ttm_header_does_not_move_the_fiscal_year_end():
         profit_loss=FinancialStatement(headers=["Mar 2025", "Mar 2026", "TTM"], rows={}),
     )
     assert info["lastFiscalYearEnd"] == EXPECTED_EPOCHS["lastFiscalYearEnd"]
+
+
+def test_p1_1_fast_info_index_quote_type_and_year_extrema() -> None:
+    """P1-1: FastInfo returns INDEX for ^-prefixed symbols and derives year_high/year_low from history."""
+    idx_profile = CompanyProfile(
+        company_id="0",
+        symbol="^NSEI",
+        name="NIFTY 50 Index",
+        ratios=TopRatios(current_price=24500.0, high_52w=None, low_52w=None),
+    )
+    hist_ohlc = pd.DataFrame(
+        {
+            "High": [24800.0, 25123.5, 24900.0],
+            "Low": [23900.0, 23456.25, 24100.0],
+            "Close": [24200.0, 24700.0, 24500.0],
+        }
+    )
+    fi_idx = FastInfo(idx_profile, history=hist_ohlc)
+    assert fi_idx.quote_type == "INDEX"
+    assert fi_idx.year_high == 25123.5
+    assert fi_idx.year_low == 23456.25
+
+    # Close-only fallback when High/Low columns are absent
+    hist_close_only = pd.DataFrame({"Close": [21000.0, 25500.0, 23000.0]})
+    fi_close = FastInfo(idx_profile, history=hist_close_only)
+    assert fi_close.year_high == 25500.0
+    assert fi_close.year_low == 21000.0
+
+    # Explicit Screener 52w ratios take precedence over history
+    eq_profile = CompanyProfile(
+        company_id="1",
+        symbol="RELIANCE",
+        name="Reliance Industries Ltd",
+        ratios=TopRatios(current_price=1300.0, high_52w=1608.0, low_52w=1114.0),
+    )
+    fi_eq = FastInfo(eq_profile, history=hist_ohlc)
+    assert fi_eq.quote_type == "EQUITY"
+    assert fi_eq.year_high == 1608.0
+    assert fi_eq.year_low == 1114.0
+
+    # Empty/None history yields None when ratios are missing
+    assert FastInfo(idx_profile, history=None).year_high is None
+    assert FastInfo(idx_profile, history=pd.DataFrame()).year_low is None

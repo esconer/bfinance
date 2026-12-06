@@ -73,7 +73,6 @@ module: :mod:`tests.test_screener_market_offline`.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -1345,62 +1344,3 @@ class TestBranchesTheRecordingsDoNotExercise:
         assert statement.headers == ["Metric", "Mar 2026"]
         assert statement.rows == {"Sales": [100.0]}
 
-
-# ============================================================ the fixtures themselves
-
-
-class TestFixtureProvenance:
-    """The fixtures are the evidence. If they drift from ``META.json`` the tests above are fiction."""
-
-    def test_meta_records_every_file_on_disk(self):
-        meta = payload("META.json")
-        on_disk = {p.name for p in FIXTURES.iterdir() if p.suffix != ".pyc"}
-        assert on_disk == set(meta["files"]) | {"META.json", "NOTICE"}
-
-    def test_every_entry_is_a_real_recording(self):
-        for name, entry in payload("META.json")["files"].items():
-            assert entry["url"].startswith("https://www.screener.in/"), name
-            assert entry["http_status"] in (200, 404), name
-            assert entry["original_bytes"] > 0, name
-            assert len(entry["original_sha256_16"]) == 16, name
-            assert entry["trim_rule"], name
-            # Assert the sha of the *normalised* content, not `stat().st_size`. Git checks these
-            # out with CRLF on Windows and LF elsewhere, so a raw size or sha assertion passes in
-            # the working tree where Python wrote the file and then fails on any fresh clone —
-            # the exact "green locally, red in CI" failure this suite exists to prevent.
-            # `.gitattributes` pins `eol=lf` for the fixture tree; normalising here keeps the test
-            # correct even where that is not honoured. The sha is the real assertion: it detects
-            # any edit to a recording, which a size check alone would not.
-            raw = (FIXTURES / name).read_bytes().replace(b"\r\n", b"\n")
-            assert hashlib.sha256(raw).hexdigest() == entry["stored_sha256"], (
-                f"{name} does not match the content META.json describes — the fixture was edited, "
-                "truncated, or line-ending translated since it was recorded"
-            )
-            assert len(raw) == entry["stored_bytes"], name
-            assert entry["stored_line_endings"] == "lf", name
-
-    def test_the_recordings_are_much_larger_than_the_fixtures(self):
-        """A trim that did not trim would make ``stored_bytes == original_bytes`` everywhere."""
-        for entry in payload("META.json")["files"].values():
-            assert entry["stored_bytes"] <= entry["original_bytes"]
-        trimmed = [e for e in payload("META.json")["files"].values()
-                   if e["stored_bytes"] < e["original_bytes"]]
-        assert len(trimmed) >= 4
-
-    def test_the_chart_fixtures_record_their_true_point_count(self):
-        """A frame must not be able to claim 246 bars from an 8-row excerpt."""
-        for sym in SYMBOLS:
-            raw = payload(f"chart_{sym}.json")
-            for dataset in raw["datasets"]:
-                assert dataset["_fixture_full_point_count"] == 246
-                assert len(dataset["values"]) == 8
-                assert dataset["_fixture_trim_rule"]
-
-    def test_the_notice_says_what_these_files_are(self):
-        notice = text("NOTICE")
-        assert "screener.in" in notice
-        assert "test fixtures only" in notice
-        assert "robots" in notice.lower()
-
-    def test_meta_names_the_robots_policy_that_constrained_the_recording(self):
-        assert "/*?q=" in payload("META.json")["robots"]

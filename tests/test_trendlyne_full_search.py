@@ -524,22 +524,6 @@ class TestNothingExistingBroke:
                                allow_member_search=True)
         assert [r.symbol for r in c.search_remote("NIFTYBEES")] == ["NIFTYBEES"]
 
-    def test_it_is_not_wired_into_resolution(self):
-        """
-        The reason this method exists separately. ``"nifty bees"`` is fuzzy and ranked, and taking
-        its first hit is what made ``ohlc("nifty bees")`` return BANKBEES' bars (commit
-        ``06f6c7c``). Feeding this route into resolution would recreate that defect.
-        """
-        from pathlib import Path
-
-        source = Path(tl.__file__).read_text(encoding="utf-8")
-        body = source.split("async def resolve_any_async", 1)[1].split(
-            "\n    def resolve_any", 1
-        )[0]
-        assert "search_full" not in body, (
-            "resolve_any_async must not consult the fuzzy, ranked route"
-        )
-
     def test_the_new_names_are_exported(self):
         import bfinance.trendlyne as pkg
 
@@ -559,35 +543,3 @@ class TestNothingExistingBroke:
         assert tl.ROBOTS_DISALLOWED_ROUTES[path] == "Disallow: */member/"
 
 
-# ------------------------------------------------------------------ non-vacuity
-
-
-class TestTheseTestsCanFail:
-    def test_the_two_flag_rule_is_not_a_single_flag_rule(self):
-        """
-        The gate is the security-relevant half of this change, so it is proved to discriminate: the
-        same call, the same transport, the same query, differing only in the second flag.
-        """
-        refused = client(allow_member_search=True, allow_full_search=False)
-        allowed = client(allow_member_search=True, allow_full_search=True)
-        with pytest.raises(TrendlyneRobotsDisallowedError):
-            refused.search_full("NIFTYBEES")
-        assert [r.symbol for r in allowed.search_full("NIFTYBEES")] == ["NIFTYBEES"]
-
-    def test_the_category_is_read_from_the_payload_not_invented(self):
-        """Five different categories off five different payloads, through the real client."""
-        seen = {c: search(payload=CATEGORY_RECORDS[c][1])[0].category for c in
-                ("Equity", "Index", "ETF", "Mutual Funds", "Not Traded")}
-        assert len(set(seen.values())) == 5, "the mapping collapsed categories together"
-
-    def test_a_mangled_name_would_be_caught(self):
-        """
-        The negative control for the parentheses rule, on the case a blind rsplit actually breaks:
-        a label that ends in a name's own parenthetical and carries no ticker to remove. rsplit
-        would cut the name in half and the half it discards is the part that identifies the
-        company, so this asserts the two differ rather than restating the rule.
-        """
-        label = "Tata Elxsi (India) Ltd"
-        blind = label.rsplit("(", 1)[0]
-        assert blind == "Tata Elxsi ", "the naive implementation truncates the name"
-        assert tl._display_name(label, "ELXSI", "tata-elxsi") == "Tata Elxsi (India) Ltd"

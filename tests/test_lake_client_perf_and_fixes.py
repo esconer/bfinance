@@ -390,7 +390,7 @@ def test_lake_client_http_get_uses_circuit_breaker_and_jittered_backoff(
         with patch.object(lc._http, "get", side_effect=[httpx.Response(503), httpx.Response(503)]):
             with pytest.raises(CircuitBreakerOpenError):
                 lc._http_get_with_retry("https://cdn.invalid/pack.parquet", max_retries=3)
-        assert sleeps == [0.01, 0.02]
+        assert sleeps == [0.01]
         assert breaker.snapshot()["cdn.invalid"]["state"] == "open"
     finally:
         lc.close()

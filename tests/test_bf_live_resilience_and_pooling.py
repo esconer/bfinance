@@ -485,3 +485,42 @@ async def test_macro_http_source_and_trendlyne_use_circuit_breaker():
     with pytest.raises(CircuitBreakerOpenError):
         await tl._send("/equity/sitemap.xml")
     await tl.aclose()
+
+
+@pytest.mark.asyncio
+async def test_trendlyne_rebuilds_pool_when_circuit_breaker_reassigned():
+    b1 = HostCircuitBreaker(failure_threshold=2, recovery_timeout=60.0)
+    b2 = HostCircuitBreaker(failure_threshold=1, recovery_timeout=60.0)
+    tl = TrendlyneClient(
+        max_retries=1,
+        min_request_interval_ms=0.0,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, text="ok")),
+        circuit_breaker=b1,
+    )
+    pool1 = tl._get_pool()
+    assert pool1.circuit_breaker is b1
+    tl.circuit_breaker = b2
+    pool2 = tl._get_pool()
+    assert pool2 is not pool1
+    assert pool2.circuit_breaker is b2
+    await tl.aclose()
+
+
+@pytest.mark.asyncio
+async def test_upstox_client_enforces_opt_in_circuit_breaker():
+    from bfinance.sources.upstox import UpstoxClient
+
+    breaker = HostCircuitBreaker(failure_threshold=1, recovery_timeout=60.0)
+    up = UpstoxClient(
+        max_retries=1,
+        min_request_interval_ms=0.0,
+        transport=httpx.MockTransport(lambda req: httpx.Response(503, text="down")),
+        circuit_breaker=breaker,
+    )
+    try:
+        with pytest.raises(Exception):
+            await up.price_history_async("RELIANCE", start="2025-01-01", end="2025-01-05", isin="INE002A01018")
+        with pytest.raises(CircuitBreakerOpenError):
+            await up.price_history_async("RELIANCE", start="2025-01-01", end="2025-01-05", isin="INE002A01018")
+    finally:
+        await up.aclose()

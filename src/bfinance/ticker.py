@@ -2,11 +2,13 @@
 Master Ticker facade providing 100% yfinance drop-in compatibility + Indian market superpowers.
 """
 
+import asyncio
 import importlib
 import logging
 import math
-from datetime import datetime
-from typing import Any, Callable, Literal, Sequence, Union
+from collections.abc import Callable, Sequence
+from datetime import date, datetime
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -58,6 +60,37 @@ _CASH_ROW_LABELS: tuple[str, ...] = ("Cash Equivalents", "Cash and Bank Balance"
 _LAKE_EXDATE_COL = "ExDate"
 _LAKE_DIV_COL = "DividendPerShareRs"
 _LAKE_SPLIT_COL = "ShareMultiplier"
+
+# Frozen Wave 6 IV-surface fallback schema and shareholding share-count column aliases.
+_IV_SURFACE_EMPTY_COLUMNS: tuple[str, ...] = (
+    "date",
+    "symbol",
+    "atm_iv",
+    "skew_25d",
+    "pcr_oi",
+    "max_pain_strike",
+)
+_SHARES_COL_KEYS: tuple[str, ...] = (
+    "totalshares",
+    "total_shares",
+    "sharesoutstanding",
+    "shares_outstanding",
+    "totalnoofshares",
+    "total_no_of_shares",
+    "sharecount",
+    "share_count",
+)
+_SHARES_DATE_COL_KEYS: tuple[str, ...] = (
+    "quarterend",
+    "quarter_end",
+    "asofdate",
+    "as_of_date",
+    "date",
+    "periodend",
+    "period_end",
+    "quarter",
+    "as_of_quarter",
+)
 
 #: Why the three ``get_*_stmt`` accessors refuse ``pretty=True``, verbatim, so all three say the
 #: same thing. Measured against yfinance 1.7.0 (tag ``3d9d2f0``): ``Ticker.income_stmt`` -- the
@@ -848,14 +881,15 @@ class Ticker:
 
     def _resolve_renamed_symbol(self) -> str | None:
         from bfinance.config import get_config
-        if get_config().policy == "live_only":
+        cfg = get_config()
+        if cfg.policy == "live_only" or not (cfg.prefer_lake or cfg.policy == "lake_only"):
             return None
         try:
             from bfinance.lake.client import default_lake
             ident = default_lake().resolve(self.symbol)
             if ident.symbol and ident.symbol.upper() != self.symbol.upper():
                 return ident.symbol
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         return None
 
@@ -872,13 +906,23 @@ class Ticker:
                 self._profile_not_found = True
                 return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             from bfinance.config import get_config
-            if get_config().policy == "lake_only":
+            cfg = get_config()
+            if cfg.policy == "lake_only":
                 err = UpstreamServiceError(
                     f"{self.ticker}: Screener.in live profile fetch is disallowed under policy='lake_only'."
                 )
                 if self.raise_errors:
                     raise err
                 self._degrade("company profile (Screener.in)", "disallowed under policy='lake_only'")
+                self._profile_degraded = True
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
+            if not cfg.allow_unofficial:
+                err = UpstreamServiceError(
+                    f"{self.ticker}: Screener.in live profile fetch is disallowed under allow_unofficial=False."
+                )
+                if self.raise_errors:
+                    raise err
+                self._degrade("company profile (Screener.in)", "disallowed under allow_unofficial=False")
                 self._profile_degraded = True
                 return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             try:
@@ -1031,6 +1075,15 @@ class Ticker:
         """
         if not self.statement_fallback:
             return pd.DataFrame(), None
+
+        from bfinance.config import get_config
+        if not get_config().allow_unofficial:
+            cause = "disallowed under allow_unofficial=False"
+            if self.raise_errors:
+                raise UpstreamServiceError(
+                    f"{self.ticker}: fallback statement ({kind}/{frequency}) is {cause}."
+                )
+            return pd.DataFrame(), cause
 
         # Imported here rather than at module scope for two reasons: the package is opt-in
         # (``bfinance/statements`` is reached only by explicit import) and the import cost is not
@@ -1201,6 +1254,14 @@ class Ticker:
             ValueError: a caller bug (``page=0``), which propagates. A misspelled argument is
                 not bad upstream data and must not be recorded as one.
         """
+        from bfinance.config import get_config
+        if not get_config().allow_unofficial:
+            cause = "disallowed under allow_unofficial=False"
+            if self.raise_errors:
+                raise UpstreamServiceError(f"{self.ticker}: {what} is {cause}.")
+            self._degrade(what, cause)
+            return None, cause
+
         client = self._section_client()
         try:
             return getattr(client, method)(self.symbol, *args, **kwargs), None
@@ -1301,8 +1362,9 @@ class Ticker:
         if self._lake_actions_cache is not None:
             return self._lake_actions_cache
         from bfinance.config import get_config
-        policy = get_config().policy
-        if policy == "live_only":
+        cfg = get_config()
+        policy = cfg.policy
+        if policy == "live_only" or not (cfg.prefer_lake or policy == "lake_only"):
             return None
         try:
             from bfinance.lake.client import default_lake
@@ -1314,7 +1376,7 @@ class Ticker:
                     _cls = getattr(_nse_ca, "CorporateActionsClient", None)
                     if not isinstance(_cls, type) or getattr(_cls, "__module__", "") != "bfinance.nse.corporate_actions" or (_dc is not None and not isinstance(_dc, _cls)):
                         return None
-                except Exception:
+                except Exception:  # noqa: BLE001, S110
                     pass
             if not (lake.has_local or bool(getattr(lake, "lake_url", None)) or policy == "lake_only"):
                 return None
@@ -1353,7 +1415,7 @@ class Ticker:
                 obj.attrs["bfinance_actions_source"] = ACTIONS_SOURCE_NSE
             self._lake_actions_cache = (div_s, spl_s, act_f)
             return self._lake_actions_cache
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if policy == "lake_only":
                 self._degrade("lake corporate actions", str(exc))
             return None
@@ -1363,8 +1425,9 @@ class Ticker:
     ) -> tuple[pd.DataFrame, bool]:
         """Try Lake XBRL statement first. Returns (df, block_live_fallback)."""
         from bfinance.config import get_config
-        policy = get_config().policy
-        if policy == "live_only":
+        cfg = get_config()
+        policy = cfg.policy
+        if policy == "live_only" or not (cfg.prefer_lake or policy == "lake_only"):
             return pd.DataFrame(), False
         norm_freq: Literal["yearly", "quarterly"] = "quarterly" if (freq or "yearly").lower() == "quarterly" else "yearly"
         try:
@@ -1400,13 +1463,13 @@ class Ticker:
                                 scr_df = scr_table.to_yfinance()
                                 if not scr_df.empty:
                                     df = _layer_xbrl_with_screener(df, scr_df, fill_sparse_cells=True)
-                        except Exception as layer_exc:
+                        except Exception as layer_exc:  # noqa: BLE001
                             logger.debug(
                                 "%s: Screener fallback layering skipped for %s (%s): %s",
                                 self.ticker, kind, norm_freq, layer_exc,
                             )
                     return df, True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             if policy == "lake_only":
                 self._degrade(f"lake {kind} statement ({norm_freq})", str(exc))
         return pd.DataFrame(), policy == "lake_only"
@@ -1425,13 +1488,23 @@ class Ticker:
                 self._profile_not_found = True
                 return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             from bfinance.config import get_config
-            if get_config().policy == "lake_only":
+            cfg = get_config()
+            if cfg.policy == "lake_only":
                 err = UpstreamServiceError(
                     f"{self.ticker}: Screener.in live profile fetch is disallowed under policy='lake_only'."
                 )
                 if self.raise_errors:
                     raise err
                 self._degrade("company profile (Screener.in)", "disallowed under policy='lake_only'")
+                self._profile_degraded = True
+                return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
+            if not cfg.allow_unofficial:
+                err = UpstreamServiceError(
+                    f"{self.ticker}: Screener.in live profile fetch is disallowed under allow_unofficial=False."
+                )
+                if self.raise_errors:
+                    raise err
+                self._degrade("company profile (Screener.in)", "disallowed under allow_unofficial=False")
                 self._profile_degraded = True
                 return CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
             try:
@@ -1577,8 +1650,8 @@ class Ticker:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Union[str, datetime] | None = None,
-        end: Union[str, datetime] | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
         prepost: bool = False,
         actions: bool = True,
         auto_adjust: bool = True,
@@ -1735,8 +1808,8 @@ class Ticker:
         self,
         period: str = "1mo",
         interval: str = "1d",
-        start: Union[str, datetime] | None = None,
-        end: Union[str, datetime] | None = None,
+        start: str | datetime | None = None,
+        end: str | datetime | None = None,
         prepost: bool = False,
         actions: bool = True,
         auto_adjust: bool = True,
@@ -1796,7 +1869,7 @@ class Ticker:
     # vocabulary had nothing to do with the flag.
     def get_income_stmt(
         self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None
-    ) -> Union[pd.DataFrame, dict]:
+    ) -> pd.DataFrame | dict:
         """Fetch income statement matching yfinance `get_income_stmt()`.
 
         Raises:
@@ -1839,7 +1912,7 @@ class Ticker:
 
     def get_balance_sheet(
         self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None
-    ) -> Union[pd.DataFrame, dict]:
+    ) -> pd.DataFrame | dict:
         """Fetch balance sheet matching yfinance `get_balance_sheet()`.
 
         Raises:
@@ -1869,7 +1942,7 @@ class Ticker:
 
     def get_cash_flow(
         self, as_dict: bool = False, pretty: bool = False, freq: str = "yearly", *, as_of: Any | None = None
-    ) -> Union[pd.DataFrame, dict]:
+    ) -> pd.DataFrame | dict:
         """Fetch cash flow statement matching yfinance `get_cash_flow()`.
 
         Raises:
@@ -1974,6 +2047,53 @@ class Ticker:
         profile = self._ensure_profile()
         return CorporateActionsEngine.extract_dividends(profile)
 
+    def dividend_schedule(
+        self,
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> list[tuple[date, float]]:
+        """Return ascending-sorted ``(ex_date, cash_dividend_inr)`` tuples from :attr:`dividends`."""
+        s_dt: date | None = None
+        e_dt: date | None = None
+        if start is not None:
+            ts = pd.Timestamp(start)
+            if ts.tzinfo is not None:
+                ts = ts.tz_localize(None)
+            s_dt = ts.date()
+        if end is not None:
+            ts = pd.Timestamp(end)
+            if ts.tzinfo is not None:
+                ts = ts.tz_localize(None)
+            e_dt = ts.date()
+        if s_dt is not None and e_dt is not None and s_dt > e_dt:
+            return []
+
+        divs = self.dividends
+        if divs is None or divs.empty:
+            return []
+
+        div_map: dict[date, float] = {}
+        for idx_val, raw_amt in divs.items():
+            if pd.isna(raw_amt):
+                continue
+            try:
+                amt = float(raw_amt)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(amt) or amt <= 0.0:
+                continue
+            ts = pd.to_datetime(idx_val, errors="coerce")
+            if pd.isna(ts):
+                continue
+            ex_d = pd.Timestamp(ts).date()
+            if s_dt is not None and ex_d < s_dt:
+                continue
+            if e_dt is not None and ex_d > e_dt:
+                continue
+            div_map[ex_d] = div_map.get(ex_d, 0.0) + amt
+        return sorted(div_map.items(), key=lambda pair: pair[0])
+
     @property
     def splits(self) -> pd.Series:
         """
@@ -2059,14 +2179,15 @@ class Ticker:
         falls back to the archive, which is free.
         """
         from bfinance.config import get_config
-        policy = get_config().policy
-        if policy != "live_only":
+        cfg = get_config()
+        policy = cfg.policy
+        if policy != "live_only" and (cfg.prefer_lake or policy == "lake_only"):
             try:
                 from bfinance.lake.client import default_lake
                 ident = default_lake().resolve(self.symbol)
                 if ident.isin:
                     return ident.isin
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
             if policy == "lake_only":
                 from bfinance.universe import isin_from_archive
@@ -2154,9 +2275,89 @@ class Ticker:
 
     @property
     def calendar(self) -> dict[str, Any]:
-        """Upcoming earnings and corporate events calendar matching yfinance `ticker.calendar`."""
-        profile = self._ensure_profile()
-        return CorporateActionsEngine.build_calendar(profile, self.dividends)
+        """Upcoming earnings and corporate events calendar matching yfinance `ticker.calendar`,
+        enriched with structured Indian corporate-action fields (ex_dividend_date, last_dividend_inr,
+        upcoming_events, provenance)."""
+        from bfinance.config import get_config
+
+        cfg = get_config()
+        divs = self.dividends
+        if cfg.policy != "lake_only" and cfg.allow_unofficial:
+            profile = self._ensure_profile()
+        else:
+            profile = CompanyProfile(symbol=self.symbol, company_id=0, name=self.ticker)
+
+        cal = CorporateActionsEngine.build_calendar(profile, divs)
+        sched = self.dividend_schedule()
+        ex_div_date: date | None = sched[-1][0] if sched else cal.get("Ex-Dividend Date")
+        last_div_inr: float | None = float(sched[-1][1]) if sched else None
+        if cal.get("Ex-Dividend Date") is None and ex_div_date is not None:
+            cal["Ex-Dividend Date"] = ex_div_date
+
+        today = date.today()
+        upcoming: list[dict[str, Any]] = []
+        seen_events: set[tuple[str, str]] = set()
+        for ex_d, amt in sched:
+            if ex_d >= today:
+                key = (ex_d.isoformat(), "dividend")
+                seen_events.add(key)
+                upcoming.append({"date": ex_d.isoformat(), "type": "dividend", "value": float(amt)})
+
+        actions_df = self.actions
+        if actions_df is not None and not actions_df.empty:
+            for idx_val, row in actions_df.iterrows():
+                ts = pd.to_datetime(idx_val, errors="coerce")
+                if pd.isna(ts):
+                    continue
+                ev_d = pd.Timestamp(ts).date()
+                if ev_d < today:
+                    continue
+                div_val = row.get("Dividends") if "Dividends" in actions_df.columns else None
+                if div_val is not None and pd.notna(div_val):
+                    try:
+                        d_amt = float(div_val)
+                    except (TypeError, ValueError):
+                        d_amt = 0.0
+                    if math.isfinite(d_amt) and d_amt > 0.0:
+                        key = (ev_d.isoformat(), "dividend")
+                        if key not in seen_events:
+                            seen_events.add(key)
+                            upcoming.append({"date": ev_d.isoformat(), "type": "dividend", "value": d_amt})
+                split_val = row.get("Stock Splits") if "Stock Splits" in actions_df.columns else None
+                if split_val is not None and pd.notna(split_val):
+                    try:
+                        s_ratio = float(split_val)
+                    except (TypeError, ValueError):
+                        s_ratio = 0.0
+                    if math.isfinite(s_ratio) and s_ratio > 0.0:
+                        key = (ev_d.isoformat(), "split")
+                        if key not in seen_events:
+                            seen_events.add(key)
+                            upcoming.append({"date": ev_d.isoformat(), "type": "split", "value": s_ratio})
+
+        upcoming.sort(key=lambda item: (item["date"], item["type"]))
+
+        div_prov = (divs.attrs.get("bfinance_provenance") if divs is not None else None) or None
+        act_prov = (
+            actions_df.attrs.get("bfinance_actions_source")
+            or actions_df.attrs.get("bfinance_provenance")
+            if actions_df is not None
+            else None
+        )
+        if div_prov and div_prov != ACTIONS_SOURCE_NONE:
+            provenance = str(div_prov)
+        elif act_prov and act_prov != ACTIONS_SOURCE_NONE:
+            provenance = str(act_prov)
+        elif sched or upcoming:
+            provenance = "screener"
+        else:
+            provenance = "unavailable"
+
+        cal["ex_dividend_date"] = ex_div_date
+        cal["last_dividend_inr"] = last_div_inr
+        cal["upcoming_events"] = upcoming
+        cal["provenance"] = provenance
+        return cal
 
     @property
     def analyst_price_targets(self) -> dict[str, Any] | None:
@@ -2247,16 +2448,47 @@ class Ticker:
 
     @property
     def options(self) -> tuple[str, ...]:
-        """F&O expiry dates from configured Lake F&O (when available), else () (yfinance 1.7.0)."""
+        """F&O expiry dates from configured Lake F&O / IV surface (when available), else ().
+
+        Checks Lake EOD F&O (``option_expiries``) first, then ``iv_surface`` expiry dates
+        if present. Never fabricates expiries for non-F&O symbols.
+        """
         from bfinance.config import get_config
-        if get_config().policy != "live_only":
+
+        cfg = get_config()
+        if cfg.policy != "live_only" and (cfg.prefer_lake or cfg.policy == "lake_only"):
             try:
                 from bfinance.lake.client import default_lake
-                exps = default_lake().option_expiries(self.symbol)
-                if exps:
-                    return exps
-            except Exception:
-                pass
+
+                lake = default_lake()
+                if _lake_is_ready(lake) or cfg.policy == "lake_only":
+                    exps = lake.option_expiries(self.symbol)
+                    if exps:
+                        return exps
+                    iv_df = lake.iv_surface(self.symbol)
+                    if iv_df is not None and not iv_df.empty:
+                        exp_col = next(
+                            (
+                                c
+                                for c in iv_df.columns
+                                if str(c).strip().lower() in ("expiry", "expirydate", "expiry_date")
+                            ),
+                            None,
+                        )
+                        if exp_col is not None:
+                            parsed = (
+                                pd.to_datetime(iv_df[exp_col], errors="coerce")
+                                .dropna()
+                                .dt.strftime("%Y-%m-%d")
+                                .unique()
+                            )
+                            if len(parsed) > 0:
+                                return tuple(sorted(parsed.tolist()))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Ticker(%r).options lake lookup failed: %s", self.symbol, exc)
+                if cfg.policy == "lake_only":
+                    self._degrade("lake options", str(exc))
+                    return ()
         return DerivativesEngine.resolve_options(self.ticker)
 
     def option_chain(
@@ -2264,6 +2496,10 @@ class Ticker:
         date: str | None = None,
         *,
         source: Literal["auto", "lake", "smartoptions"] = "auto",
+        with_greeks: bool = False,
+        spot: float | None = None,
+        risk_free_rate: float = 0.065,
+        time_to_expiry: float | None = None,
     ) -> OptionChain:
         """
         Calls & Puts OptionChain container.
@@ -2271,21 +2507,37 @@ class Ticker:
         Default (``source="auto"``): reads Lake EOD F&O when policy != "live_only" (bid/ask/IV stay NaN,
         never fabricated); returns an empty OptionChain when unavailable. Pass ``source="smartoptions"``
         (with ``trendlyne_sections=True``) to query live Greeks/IV via SmartOptionsClient.
+        Pass ``with_greeks=True`` (with ``spot``) to enrich calls & puts with pure-Python
+        Black-Scholes IV and Greeks.
         """
         from bfinance.config import get_config
-        policy = get_config().policy
-        if source in ("auto", "lake") and policy != "live_only":
+
+        cfg = get_config()
+        policy = cfg.policy
+        chain: OptionChain | None = None
+        if (
+            source in ("auto", "lake")
+            and policy != "live_only"
+            and (source == "lake" or cfg.prefer_lake or policy == "lake_only")
+        ):
             try:
                 from bfinance.lake.client import default_lake
-                chain = default_lake().option_chain_yfinance(self.symbol, expiry=date)
-                if not chain.calls.empty or not chain.puts.empty:
-                    return chain
-            except Exception as exc:
+
+                lake = default_lake()
+                if _lake_is_ready(lake) or policy == "lake_only":
+                    candidate = lake.option_chain_yfinance(self.symbol, expiry=date)
+                    if not candidate.calls.empty or not candidate.puts.empty:
+                        chain = candidate
+            except Exception as exc:  # noqa: BLE001
                 if source == "lake" or policy == "lake_only":
                     self._degrade("lake option chain", str(exc))
-        if source == "smartoptions":
+        if chain is None and source == "smartoptions":
             if policy == "lake_only":
                 raise NotImplementedError("source='smartoptions' is disallowed under policy='lake_only'.")
+            if not cfg.allow_unofficial:
+                raise UpstreamServiceError(
+                    f"{self.ticker}: source='smartoptions' is disallowed under allow_unofficial=False."
+                )
             if not self.trendlyne_sections:
                 raise NotImplementedError(
                     "source='smartoptions' requires Ticker(..., trendlyne_sections=True)."
@@ -2298,8 +2550,84 @@ class Ticker:
             ).option_chain(self.symbol, date)
             calls = res.chain[res.chain["side"] == "call"].reset_index(drop=True)
             puts = res.chain[res.chain["side"] == "put"].reset_index(drop=True)
-            return OptionChain(calls=calls, puts=puts)
-        return DerivativesEngine.empty_option_chain()
+            chain = OptionChain(calls=calls, puts=puts)
+        if chain is None:
+            chain = DerivativesEngine.empty_option_chain()
+        if with_greeks:
+            if chain.calls.empty and chain.puts.empty:
+                return chain.with_greeks(
+                    spot=1.0 if spot is None else spot,
+                    risk_free_rate=risk_free_rate,
+                    time_to_expiry=time_to_expiry,
+                    expiry=date,
+                )
+            resolved_spot = spot
+            if resolved_spot is None:
+                for side_df in (chain.calls, chain.puts):
+                    cand = side_df.attrs.get("bfinance_spot")
+                    if cand is not None and not isinstance(cand, bool):
+                        try:
+                            cand_f = float(cand)
+                            if math.isfinite(cand_f) and cand_f > 0.0:
+                                resolved_spot = cand_f
+                                break
+                        except (TypeError, ValueError):
+                            pass
+            if resolved_spot is None:
+                try:
+                    fi = self.fast_info
+                    cand = fi.get("last_price") if isinstance(fi, dict) else getattr(fi, "last_price", None)
+                    if cand is not None and not isinstance(cand, bool):
+                        cand_f = float(cand)
+                        if math.isfinite(cand_f) and cand_f > 0.0:
+                            resolved_spot = cand_f
+                except Exception:  # noqa: BLE001, S110
+                    pass
+            if resolved_spot is None:
+                raise ValueError("spot is required when with_greeks=True")
+            chain = chain.with_greeks(
+                spot=resolved_spot,
+                risk_free_rate=risk_free_rate,
+                time_to_expiry=time_to_expiry,
+                expiry=date,
+            )
+        return chain
+
+    async def info_async(self) -> dict[str, Any]:
+        """Async non-blocking wrapper around :attr:`info` using ``asyncio.to_thread``."""
+        return await asyncio.to_thread(lambda: self.info)
+
+    async def financials_async(
+        self,
+        freq: Literal["yearly", "quarterly"] = "yearly",
+    ) -> pd.DataFrame:
+        """Async non-blocking wrapper around :attr:`financials` / :meth:`get_income_stmt`."""
+        return await asyncio.to_thread(self.get_income_stmt, freq=freq)
+
+    async def actions_async(self) -> pd.DataFrame:
+        """Async non-blocking wrapper around :attr:`actions` using ``asyncio.to_thread``."""
+        return await asyncio.to_thread(lambda: self.actions)
+
+    async def option_chain_async(
+        self,
+        date: str | None = None,
+        *,
+        source: Literal["auto", "lake", "smartoptions"] = "auto",
+        with_greeks: bool = False,
+        spot: float | None = None,
+        risk_free_rate: float = 0.065,
+        time_to_expiry: float | None = None,
+    ) -> OptionChain:
+        """Async non-blocking wrapper around :meth:`option_chain` using ``asyncio.to_thread``."""
+        return await asyncio.to_thread(
+            self.option_chain,
+            date,
+            source=source,
+            with_greeks=with_greeks,
+            spot=spot,
+            risk_free_rate=risk_free_rate,
+            time_to_expiry=time_to_expiry,
+        )
 
     @property
     def major_holders(self) -> pd.DataFrame:
@@ -2770,8 +3098,9 @@ class Ticker:
     def shareholding(self) -> pd.DataFrame:
         """12+ Quarters complete shareholding pattern history."""
         from bfinance.config import get_config
-        policy = get_config().policy
-        if policy != "live_only":
+        cfg = get_config()
+        policy = cfg.policy
+        if policy != "live_only" and (cfg.prefer_lake or policy == "lake_only"):
             try:
                 from bfinance.lake.client import default_lake
                 lake = default_lake()
@@ -2779,18 +3108,314 @@ class Ticker:
                     df = lake.shareholding(self.symbol)
                     if not df.empty or policy == "lake_only":
                         return df
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001  # noqa: BLE001
                 if policy == "lake_only":
                     self._degrade("lake shareholding", str(exc))
                     return pd.DataFrame()
         profile = self._ensure_profile()
         return profile.shareholding.to_dataframe(orient="columns")
 
+    @staticmethod
+    def _parse_finite_pct(value: Any) -> float | None:
+        if value is None:
+            return None
+        try:
+            if pd.isna(value):
+                return None
+        except (TypeError, ValueError):
+            pass
+        if isinstance(value, str):
+            cleaned = value.strip().rstrip("%").replace(",", "").strip()
+            if not cleaned or cleaned in ("-", "--", "NA", "N/A", "nan", "None"):
+                return None
+            try:
+                num = float(cleaned)
+            except ValueError:
+                return None
+        else:
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                return None
+        return num if math.isfinite(num) else None
+
+    @classmethod
+    def _extract_pledge_from_frame(
+        cls, df: pd.DataFrame
+    ) -> tuple[str | None, float | None, float | None]:
+        """Extract (as_of_quarter, promoter_holding_pct, promoter_pledged_pct) from either
+        a tabular Lake DataFrame or a pivoted category-by-quarter DataFrame."""
+        if df is None or df.empty:
+            return None, None, None
+
+        col_map = {str(c).strip().lower(): c for c in df.columns}
+        holding_col_keys = (
+            "promoter_holding_pct",
+            "promoterholdingpct",
+            "promoter_pct",
+            "promoterpct",
+            "promoters_pct",
+            "promoterspct",
+            "promoters",
+            "promoter",
+        )
+        pledge_col_keys = (
+            "promoter_pledged_pct",
+            "promoterpledgedpct",
+            "promoter_encumbered_pct",
+            "promoterencumberedpct",
+            "pledged_pct",
+            "pledgedpct",
+            "pledged",
+        )
+        date_col_keys = ("quarter", "as_of_quarter", "asofdate", "as_of_date", "periodend", "date")
+
+        hold_col = next((col_map[k] for k in holding_col_keys if k in col_map), None)
+        pledge_col = next((col_map[k] for k in pledge_col_keys if k in col_map), None)
+
+        # Case A: Tabular Lake-style frame (one row per quarter)
+        if hold_col is not None or pledge_col is not None:
+            work = df.copy()
+            dt_col = next((col_map[k] for k in date_col_keys if k in col_map), None)
+            if dt_col is not None:
+                parsed_dt = pd.to_datetime(work[dt_col], errors="coerce")
+                work = work.assign(_sort_dt=parsed_dt).sort_values(
+                    "_sort_dt", ascending=True, na_position="first"
+                )
+            for idx_pos in range(len(work) - 1, -1, -1):
+                row = work.iloc[idx_pos]
+                hold_val = cls._parse_finite_pct(row[hold_col]) if hold_col is not None else None
+                pledge_val = cls._parse_finite_pct(row[pledge_col]) if pledge_col is not None else None
+                if hold_val is None and pledge_val is None:
+                    continue
+                as_of: str | None = None
+                if dt_col is not None and pd.notna(row[dt_col]):
+                    raw_dt = row[dt_col]
+                    as_of = raw_dt.isoformat() if hasattr(raw_dt, "isoformat") else str(raw_dt)
+                return as_of, hold_val, pledge_val
+            return None, None, None
+
+        # Case B: Pivoted Screener/Trendlyne-style frame (categories in index, quarters in columns)
+        idx_labels = [str(idx).strip() for idx in df.index]
+        hold_row = None
+        pledge_row = None
+        for orig_idx, norm in zip(df.index, idx_labels):
+            low = norm.lower().rstrip("+").strip()
+            if hold_row is None and low in ("promoters", "promoter", "promoter holding"):
+                hold_row = orig_idx
+            elif pledge_row is None and (
+                low in ("pledged", "promoter pledged", "pledged percentage")
+                or ("pledge" in low)
+                or ("encumber" in low)
+            ):
+                pledge_row = orig_idx
+
+        if hold_row is None and pledge_row is None:
+            return None, None, None
+
+        # Order quarter columns chronologically when parseable; fall back to existing order
+        cols = list(df.columns)
+        parsed_cols: list[tuple[pd.Timestamp, int, Any]] = []
+        for pos, col in enumerate(cols):
+            ts = pd.to_datetime(str(col), errors="coerce")
+            if pd.notna(ts):
+                parsed_cols.append((pd.Timestamp(ts), pos, col))
+        if len(parsed_cols) == len(cols):
+            ordered_cols = [col for _, _, col in sorted(parsed_cols, key=lambda x: (x[0], x[1]))]
+        else:
+            ordered_cols = cols
+
+        for col in reversed(ordered_cols):
+            hold_val = cls._parse_finite_pct(df.loc[hold_row, col]) if hold_row is not None else None
+            pledge_val = cls._parse_finite_pct(df.loc[pledge_row, col]) if pledge_row is not None else None
+            if hold_val is not None or pledge_val is not None:
+                as_of = col.isoformat() if hasattr(col, "isoformat") else str(col)
+                return as_of, hold_val, pledge_val
+        return None, None, None
+
+    @property
+    def promoter_pledge(self) -> dict[str, Any]:
+        """Indian governance/pledge signal from the shareholding cascade (Lake XBRL -> Screener -> Trendlyne).
+
+        Returns ``{"as_of_quarter", "promoter_holding_pct", "promoter_pledged_pct", "provenance"}``.
+        Fails closed with ``None`` fields and ``provenance="unavailable"`` when absent -- never
+        fabricates ``0.0`` for missing pledge disclosures.
+        """
+        from bfinance.config import get_config
+
+        cfg = get_config()
+        as_of: str | None = None
+        holding_pct: float | None = None
+        pledged_pct: float | None = None
+        provenance = "unavailable"
+
+        sh_df = self.shareholding
+        if sh_df is not None and not sh_df.empty:
+            as_of, holding_pct, pledged_pct = self._extract_pledge_from_frame(sh_df)
+            raw_prov = sh_df.attrs.get("bfinance_provenance")
+            if holding_pct is not None or pledged_pct is not None:
+                provenance = str(raw_prov) if raw_prov else "screener"
+
+        # If Screener profile is already loaded and carries a published pledged percentage,
+        # supplement the missing pledge field without making an extra network call.
+        if (
+            pledged_pct is None
+            and self._profile is not None
+            and provenance in ("screener", "unavailable")
+            and cfg.allow_unofficial
+            and cfg.policy != "lake_only"
+        ):
+            ratio_pledge = self._parse_finite_pct(
+                getattr(getattr(self._profile, "ratios", None), "promoter_pledged", None)
+            )
+            if ratio_pledge is not None:
+                pledged_pct = ratio_pledge
+                if provenance == "unavailable":
+                    provenance = "screener"
+
+        # Optional Trendlyne fallback when opted in and allowed by policy
+        if (
+            pledged_pct is None
+            and self.trendlyne_sections
+            and cfg.allow_unofficial
+            and cfg.policy != "lake_only"
+        ):
+            tl_df = self.trendlyne_shareholding()
+            if tl_df is not None and not tl_df.empty:
+                tl_as_of, tl_hold, tl_pledge = self._extract_pledge_from_frame(tl_df)
+                if tl_hold is not None or tl_pledge is not None:
+                    if as_of is None:
+                        as_of = tl_as_of
+                    if holding_pct is None:
+                        holding_pct = tl_hold
+                    if pledged_pct is None:
+                        pledged_pct = tl_pledge
+                    provenance = "trendlyne" if provenance == "unavailable" else f"{provenance}+trendlyne"
+
+        if holding_pct is None and pledged_pct is None:
+            return {
+                "as_of_quarter": None,
+                "promoter_holding_pct": None,
+                "promoter_pledged_pct": None,
+                "provenance": "unavailable",
+            }
+
+        return {
+            "as_of_quarter": as_of,
+            "promoter_holding_pct": holding_pct,
+            "promoter_pledged_pct": pledged_pct,
+            "provenance": provenance,
+        }
+
     @property
     def shareholding_yearly(self) -> pd.DataFrame:
         """11+ Years complete annual shareholding pattern history."""
         profile = self._ensure_profile()
         return profile.shareholding_yearly.to_dataframe(orient="columns")
+
+    def iv_surface(
+        self,
+        *,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.DataFrame:
+        """Implied volatility surface from the local/remote Lake for this ticker."""
+        from bfinance.config import get_config
+
+        cfg = get_config()
+        if cfg.policy != "live_only" and (cfg.prefer_lake or cfg.policy == "lake_only"):
+            try:
+                from bfinance.lake.client import default_lake
+
+                lake = default_lake()
+                if _lake_is_ready(lake) or cfg.policy == "lake_only":
+                    df = lake.iv_surface(self.symbol, start=start, end=end)
+                    if df is not None and not df.empty:
+                        return df
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Ticker(%r).iv_surface lake lookup failed: %s", self.symbol, exc)
+                self._degrade("lake iv_surface", str(exc))
+
+        empty = pd.DataFrame(columns=list(_IV_SURFACE_EMPTY_COLUMNS))
+        empty.attrs["bfinance_provenance"] = "bfinance_lake_iv_surface"
+        return empty
+
+    def get_shares_full(
+        self,
+        start: str | date | None = None,
+        end: str | date | None = None,
+    ) -> pd.Series:
+        """Historical total share count series indexed by DatetimeIndex (yfinance parity)."""
+        empty = pd.Series(dtype="float64", index=pd.DatetimeIndex([], name="Date"), name="Shares")
+        empty.attrs["bfinance_provenance"] = "bfinance_lake_shareholding"
+
+        start_ts: pd.Timestamp | None = None
+        end_ts: pd.Timestamp | None = None
+        if start is not None:
+            start_ts = pd.Timestamp(start)
+            if start_ts.tzinfo is not None:
+                start_ts = start_ts.tz_localize(None)
+            start_ts = start_ts.normalize()
+        if end is not None:
+            end_ts = pd.Timestamp(end)
+            if end_ts.tzinfo is not None:
+                end_ts = end_ts.tz_localize(None)
+            end_ts = end_ts.normalize()
+        if start_ts is not None and end_ts is not None and start_ts > end_ts:
+            return empty
+
+        from bfinance.config import get_config
+
+        cfg = get_config()
+        df: pd.DataFrame | None = None
+        if cfg.policy != "live_only" and (cfg.prefer_lake or cfg.policy == "lake_only"):
+            try:
+                from bfinance.lake.client import default_lake
+
+                lake = default_lake()
+                if _lake_is_ready(lake) or cfg.policy == "lake_only":
+                    df = lake.shareholding(self.symbol)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Ticker(%r).get_shares_full lake lookup failed: %s", self.symbol, exc)
+                self._degrade("lake get_shares_full", str(exc))
+                return empty
+
+        if df is None or df.empty:
+            return empty
+
+        col_map = {str(c).strip().lower(): c for c in df.columns}
+        shares_col = next((col_map[k] for k in _SHARES_COL_KEYS if k in col_map), None)
+        date_col = next((col_map[k] for k in _SHARES_DATE_COL_KEYS if k in col_map), None)
+        if shares_col is None or date_col is None:
+            return empty
+
+        dt_series = pd.to_datetime(df[date_col], errors="coerce")
+        if getattr(dt_series.dt, "tz", None) is not None:
+            dt_series = dt_series.dt.tz_localize(None)
+        dt_series = dt_series.dt.normalize()
+        val_series = pd.to_numeric(df[shares_col], errors="coerce").astype("float64")
+
+        work = pd.DataFrame({"_dt": dt_series, "_val": val_series}).dropna(subset=["_dt", "_val"])
+        work = work[work["_val"].map(math.isfinite) & (work["_val"] > 0.0)]
+        if work.empty:
+            return empty
+
+        work = work.sort_values("_dt", kind="stable").drop_duplicates(subset=["_dt"], keep="last")
+        if start_ts is not None:
+            work = work[work["_dt"] >= start_ts]
+        if end_ts is not None:
+            work = work[work["_dt"] <= end_ts]
+        if work.empty:
+            return empty
+
+        idx = pd.DatetimeIndex(work["_dt"], name="Date")
+        if hasattr(idx, "as_unit"):
+            idx = idx.as_unit("ns")
+        series = pd.Series(work["_val"].to_numpy(dtype="float64"), index=idx, name="Shares", dtype="float64")
+        series.attrs["bfinance_provenance"] = df.attrs.get(
+            "bfinance_provenance", "bfinance_lake_shareholding"
+        )
+        return series
 
     @property
     def ratios_history(self) -> pd.DataFrame:
@@ -3117,18 +3742,18 @@ class Ticker:
         """
         return self.capital_gains
 
-    def get_major_holders(self, as_dict: bool = False) -> Union[pd.DataFrame, dict]:
+    def get_major_holders(self, as_dict: bool = False) -> pd.DataFrame | dict:
         """Alias for :attr:`major_holders` matching yfinance
         ``get_major_holders(as_dict=False)``."""
         data = self.major_holders
         return data.to_dict() if as_dict else data
 
-    def get_institutional_holders(self, as_dict: bool = False) -> Union[pd.DataFrame, dict]:
+    def get_institutional_holders(self, as_dict: bool = False) -> pd.DataFrame | dict:
         """Alias for :attr:`institutional_holders` matching yfinance, ``as_dict`` included."""
         data = self.institutional_holders
         return data.to_dict() if as_dict else data
 
-    def get_mutualfund_holders(self, as_dict: bool = False) -> Union[pd.DataFrame, dict]:
+    def get_mutualfund_holders(self, as_dict: bool = False) -> pd.DataFrame | dict:
         """Alias for :attr:`mutualfund_holders` matching yfinance, ``as_dict`` included."""
         data = self.mutualfund_holders
         return data.to_dict() if as_dict else data
